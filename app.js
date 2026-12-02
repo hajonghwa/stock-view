@@ -1441,7 +1441,7 @@
     const KR_LABEL = { core: '모멘텀', watch: '눌림목', manual: '직접', park: '파킹' };
     const holds = kr.holdings || [];
     // [10-07 P1] 휴대폰(390px)에서 핵심 열이 화면 밖이던 것을 고칩니다.
-    //   순서: 종목 → 매도선까지 → 수익률 → 평가손익 → 일간 → 현재가 → 평단 → 수량
+    //   순서: 종목 → 매도선까지 → 수익률 → 평가손익 → 등락률 → 내 일간 → 현재가 → 평단 → 수량
     //   모든 종목이 같은 경로(예: 전부 모멘텀)면 칩은 정보가 없고 고정 첫 칸만 넓히므로 숨깁니다.
     const mixed = new Set(holds.map((h) => h.source)).size > 1;
     // [11-03 웹 고도화 12] 보유 종목의 오늘 순위와 주간 점검 매도선(상위 keep_n 위)까지 여유(순위 저장 때 값)
@@ -1466,7 +1466,9 @@
         { label: '수익률', right: true, tone: (h) => cls(h.pl_rate), cell: (h) => fmtPct(h.pl_rate) },
         heldRank.size ? { label: '순위·매도선', right: true, cell: rankCell } : null,
         { label: '평가손익', right: true, tone: (h) => cls(h.pl), cell: (h) => fmtWon(h.pl) },
-        { label: '일간', right: true, tone: (h) => cls(h.day_rate), cell: (h) => fmtPct(h.day_rate, 1) },
+        // [12-02 사용자 요청] 등락률 = 종목 자체(기준가 대비) · 내 일간 = 토스 보유분 하루 손익률(오늘 더 산 주식은 산 값부터)
+        { label: '등락률', right: true, tone: (h) => cls(h.chg), cell: (h) => (isNum(h.chg) ? fmtPct(h.chg, 1) : NONE) },
+        { label: '내 일간', right: true, tone: (h) => cls(h.day_rate), cell: (h) => fmtPct(h.day_rate, 1) },
         { label: '현재가', right: true, cell: (h) => fmtPrice(h.price) },
         { label: '평단', right: true, cell: (h) => fmtPrice(h.avg) },
         { label: '수량', right: true, cell: (h) => fmtQty(h.qty) },
@@ -1707,7 +1709,8 @@
     for (const h of ((d.kr || {}).holdings || [])) {
       if (!isNum(h.eval) || h.eval <= 0 || !isNum(h.price) || h.price <= 0) { noPrice.push(h.name || h.symbol); continue; }
       items.push({ id: `KR:${h.symbol}`, market: 'KR', symbol: h.symbol, name: h.name || h.symbol, label: h.name || h.symbol,
-        krw: h.eval, money: h.eval, currency: 'KRW', day: isNum(h.day_rate) ? h.day_rate : null, pl: isNum(h.pl_rate) ? h.pl_rate : null,
+        krw: h.eval, money: h.eval, currency: 'KRW', day: isNum(h.chg) ? h.chg : (isNum(h.day_rate) ? h.day_rate : null),
+        pl: isNum(h.pl_rate) ? h.pl_rate : null,
         account: h.source === 'manual' ? '국내 직접' : '국내 봇', sector: h.sector || '업종 모름' });
     }
     // [10-20] 신한 계좌(조회 전용 · 읽기 프로그램이 남긴 자료). 계좌는 '신한'.
