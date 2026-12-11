@@ -1196,11 +1196,14 @@
   }
 
   // ------------------------------------------------------------------ 고른 종목 상세 (차트 + 아래 탭)
-  const SUBTABS = [['chart', '차트'], ['rule', '규칙'], ['trade', '체결'], ['data', '자료']];
+  // [12-11 사용자 요청] '조건' = 국내 지금 규칙 조건 체크리스트(국내만)
+  const SUBTABS = [['chart', '차트'], ['check', '조건'], ['rule', '규칙'], ['trade', '체결'], ['data', '자료']];
   function pickPanel(d, tabMarket) {
     // 다른 시장 탭으로 옮기면 상세는 닫습니다(국내 탭에 미국 종목이 남아 있지 않도록).
     if (!S.pick || !S.pick.startsWith(`${tabMarket}:`)) return null;
     const [market, symbol] = S.pick.split(':');
+    const tabs = market === 'KR' ? SUBTABS : SUBTABS.filter(([id]) => id !== 'check');
+    const sub = tabs.some(([id]) => id === S.sub) ? S.sub : 'chart';
     const entry = (d.bars || {})[S.pick] || null;
     const own = ((market === 'US' ? (d.us || {}).holdings : (d.kr || {}).holdings) || []).find((h) => h.symbol === symbol) || null;
     // [10-20] 신한 보유 · [10-21] 해외 줄(market 'US')도
@@ -1209,18 +1212,21 @@
     const watch = (d.watchlist || []).find((w) => w.symbol === symbol) || null;
     const rank = (d.ranks || []).find((r) => r.symbol === symbol) || null;
     const cand = ((d.us || {}).candidates || []).find((c) => c.symbol === symbol) || null;
-    const name = (hold && hold.name) || (entry && entry.name) || (watch && watch.name) || symbol;
+    // [12-11] 순위 표에서 고른 종목(일봉 자료가 아직 없는 후보)도 이름이 보이게
+    const rkNow = ((d.rank_now || {}).kr) || {};
+    const nowRow = market === 'KR' ? [...(rkNow.rows || []), ...(rkNow.held || [])].find((r) => r.symbol === symbol) || null : null;
+    const name = (hold && hold.name) || (entry && entry.name) || (watch && watch.name) || (nowRow && nowRow.name) || symbol;
     const body = el('div');
     const panel = el('div', { class: 'card' },
       el('div', { class: 'pick-head' },
         el('h2', {}, chip(market === 'US' ? 'US' : 'KR', 'idx'), ' ', `${name}`,
           market === 'KR' && name !== symbol ? el('span', { class: 'muted', text: ` ${symbol}` }) : null),
         el('button', { class: 'close', type: 'button', 'aria-label': '닫기', text: '✕', onClick: () => { S.pick = null; render(true); } })),
-      el('div', { class: 'subtabs', role: 'group' }, SUBTABS.map(([id, label]) =>
-        el('button', { type: 'button', 'aria-pressed': String(S.sub === id), text: label, onClick: () => { S.sub = id; render(true); } }))),
+      el('div', { class: 'subtabs', role: 'group' }, tabs.map(([id, label]) =>
+        el('button', { type: 'button', 'aria-pressed': String(sub === id), text: label, onClick: () => { S.sub = id; render(true); } }))),
       body);
     const rate = hold ? (market === 'US' && hold !== shin ? (isNum(hold.rate) ? hold.rate * 100 : null) : hold.pl_rate) : null;
-    if (S.sub === 'chart') {
+    if (sub === 'chart') {
       const host = el('div', { class: 'chart' });
       body.append(host);
       queueMicrotask(() => candleChart(host, entry ? entry.bars : [], { market, avg: hold ? hold.avg : null, label: `${name} 일봉`,
@@ -1237,7 +1243,9 @@
           } },
         ], hold.levels.filter((v) => isNum(v.price) && v.price > 0))));
       }
-    } else if (S.sub === 'rule') {
+    } else if (sub === 'check') {
+      put(body, checkList(d, symbol, hold && hold !== shin ? hold : own));
+    } else if (sub === 'rule') {
       if (!hold) put(body, empty('보유 중인 종목이 아닙니다. 매도 규칙은 보유할 때만 계산합니다.'));
       else if (market === 'KR') {
         put(body, el('dl', { class: 'kv' },
@@ -1256,7 +1264,7 @@
           hold.bot && isNum(hold.stop_gap) ? exitMeter({ label: hold.stop_label || '손절선', price: isNum(hold.price) ? hold.price * (1 + hold.stop_gap / 100) : null, gap: hold.stop_gap }, 'US') : null,
           hold.rules && hold.rules.length ? el('div', { class: 'rules' }, hold.rules.map((r) => el('span', { class: `rule ${r.state === 'hit' ? 'hit' : r.state === 'near' ? 'near' : ''}`, text: `${r.kind} · ${r.text}` }))) : null);
       }
-    } else if (S.sub === 'trade') {
+    } else if (sub === 'trade') {
       const perf = (d.performance || {})[market] || {};
       const mine = (perf.trades || []).filter((t) => t.symbol === symbol);
       body.append(mine.length ? dense([
@@ -1288,6 +1296,42 @@
       body.append(facts.length ? el('dl', { class: 'kv' }, facts) : empty('올라온 자료가 없습니다'));
     }
     return panel;
+  }
+  // [12-11 사용자 요청] 국내 '지금 규칙' 조건 체크리스트 — 보유 종목 · 순위 상위 종목을 누르면(상세의 '조건' 칸).
+  //   매수 조건 · 보유 유지 조건 판정은 PC 가 매일 15:35 순위를 저장할 때 같이 계산(kr_h1.checklist · 주간 점검과 같은 함수).
+  //   보유 종목의 손절선·100일선은 지금 가격 기준(보유 표의 levels)을 맨 위에 더 붙입니다.
+  function checkList(d, symbol, hold) {
+    const rk = (d.rank_now || {}).kr || {};
+    const row = (rk.rows || []).find((r) => r.symbol === symbol) || (rk.held || []).find((r) => r.symbol === symbol) || null;
+    if (!row || !row.checks) return [empty('국내 순위 상위 종목과 봇 보유 종목만 매일 15:35에 조건을 확인합니다')];
+    const c = row.checks;
+    const mark = (x) => el('span', {
+      class: `chk ${x.ok === true ? 'ok' : x.ok === false ? (x.soft ? 'soft' : 'no') : 'na'}`,
+      title: x.ok === true ? '맞음' : x.ok === false ? '안 맞음' : '자료 없음',
+      text: x.ok === true ? '✓' : x.ok === false ? (x.soft ? '△' : '✗') : '—' });
+    // 휴대폰에서도 잘리지 않게 표 대신 줄 목록(조건 이름 아래에 지금 값)
+    const table = (items) => el('ul', { class: 'checklist' }, items.map((x) => el('li', {}, mark(x),
+      el('div', { class: 'ck-body' }, el('div', { class: 'ck-label', text: x.label }),
+        x.text ? el('div', { class: 'ck-text', text: x.text }) : null))));
+    const side = (price, line) => {
+      const gap = (price / line - 1) * 100;
+      return `${fmtPct(Math.abs(gap), 1)} ${gap > 0 ? '위' : gap < 0 ? '아래' : '같음'}`;
+    };
+    const head = [rk.day ? `${String(rk.day).slice(5)} 15:35 기준` : null,
+      isNum(row.rank) ? `순위 ${fmtNum(row.rank)}위${isNum(rk.ranked) ? ` / ${fmtNum(rk.ranked)}` : ''}` : null,
+      isNum(row.qual_no) ? `자격 ${fmtNum(row.qual_no)}번째` : null,
+      isNum(row.score17) ? `17점 ${row.score17}` : null, isNum(row.mom) ? `12-1 ${fmtPct(row.mom, 1)}` : null].filter(Boolean).join(' · ');
+    const out = [el('p', { class: 'muted', text: head }), el('div', { class: `verdict ${c.tone || ''}`, role: 'status', text: c.verdict || '' })];
+    if (row.held) {
+      const price = hold && isNum(hold.price) && hold.price > 0 ? hold.price : null;
+      const live = (hold && hold.source === 'core' ? hold.levels || [] : []).filter((v) => isNum(v.price) && v.price > 0)
+        .map((v) => ({ label: `${v.label} · 지금 가격`, ok: price ? price > v.price : null,
+          text: price ? `지금 ${fmtPrice(price)}원 · ${fmtPrice(v.price)}원보다 ${side(price, v.price)}` : `${fmtPrice(v.price)}원` }));
+      out.push(el('h3', { class: 'minor', text: '계속 들고 있을 조건' }), table([...live, ...(c.hold || [])]));
+    }
+    out.push(el('h3', { class: 'minor', text: row.held ? '새로 살 때 조건 (보유 중이라 참고)' : '새로 살 때 조건' }), table(c.buy || []),
+      el('p', { class: 'muted', text: '✓ 맞음 · ✗ 안 맞음 · △ 안 맞아도 자리가 남으면 삼 · — 자료 없음. 빈 칸·순번은 어림(이번 주 매도·돈 부족 전).' }));
+    return out;
   }
   function pickRow(market, src = null) {
     return (row) => {
@@ -1561,8 +1605,13 @@
     const usLabel = (v && v.label) || '순위';
     const title = market === 'US' ? `미국 순위 · 지금 규칙(${usLabel}개월)` : '국내 순위 · 지금 규칙(혼합1)';
     if (!rows.length) return card(title, market === 'US' ? '채점 뒤 보입니다' : '거래일 15:35 뒤 하루 한 번 계산', empty('아직 순위가 없습니다'));
+    // [12-11 사용자 요청] 국내는 상위 밖 보유 종목도 아래에 붙이고(PC 순위 표와 같음), 누르면 상세 '조건' 칸(체크리스트)으로
+    const shown = new Set(rows.map((r) => r.symbol));
+    const extra = market === 'KR' ? ((v && v.held) || []).filter((r) => !shown.has(r.symbol)) : [];
     const sub = [v.day ? String(v.day).slice(5) : null, isNum(v.ranked) ? `${fmtNum(v.ranked)}종목 중 상위 ${rows.length}` : null,
-      isNum(v.keep_n) ? `${fmtNum(v.keep_n)}위까지 유지` : null].filter(Boolean).join(' · ');
+      extra.length ? `상위 밖 보유 ${extra.length}` : null,
+      isNum(v.keep_n) ? `${fmtNum(v.keep_n)}위까지 유지` : null, market === 'KR' ? '누르면 조건 체크' : null].filter(Boolean).join(' · ');
+    const onPick = market === 'KR' ? (r) => { S.sub = 'check'; pick(r); } : pick;
     const cols = [
       { label: '#', right: true, cell: (r) => r.rank },
       { label: '종목', lead: true, cell: (r) => el('span', { class: 'sym', text: market === 'US' ? r.symbol : (r.name || r.symbol) }) },
@@ -1573,7 +1622,7 @@
     ].filter(Boolean);
     return card(title, sub, market === 'KR' && v.rule ? el('p', { class: 'muted', text: `순위 = ${v.rule}` }) : null,
       el('details', {}, el('summary', { text: '펼치기' }),
-        dense(cols, rows, { onPick: pick, selected: S.pick, key: (r) => `${market}:${r.symbol}` })));
+        dense(cols, rows.concat(extra), { onPick, selected: S.pick, key: (r) => `${market}:${r.symbol}` })));
   }
 
   function h1PlanCard(plan, market, pick, d = {}) {
