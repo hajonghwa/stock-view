@@ -22,6 +22,7 @@
     assetMode: 'bot', assetPeriod: 'all', usAssetMode: 'bot',     // [11-03] 미국 '봇 vs S&P500'
     perfScope: 'now',    // [11-03] 성과 탭: 'now' 지금 규칙만 · 'all' 전체
     mapScope: 'all', mapColor: 'day', mapGroup: 'sector',   // [10-16] 홈 히트맵: 범위·색·묶음
+    open: new Set(),     // [12-17 W2] 펼쳐 둔 접는 칸(시트|이름). 2분마다 다시 그려도 그대로 둡니다.
   };
 
   // ------------------------------------------------------------------ DOM 도우미
@@ -324,6 +325,29 @@
       el('div', { class: 'card-head' }, el('h2', { text: title, title }), sub ? el('span', { class: 'sub', text: sub, title: sub }) : null),
       sub ? el('div', { class: 'card-subline', text: sub }) : null,
       ...body);
+  }
+  // [12-17 W2] 긴 카드는 기본 접힘: 제목줄(+ 한 줄 요약)만 보이고 누르면 펼칩니다.
+  //   card() 로 만든 카드를 그대로 받아 <details> 로 옮겨 담습니다(내용·표·차트 코드는 그대로).
+  //   id 로 열림 상태를 기억합니다(S.open · restoreFolds). line 을 주면 부제목 자리에 한 줄 요약을 씁니다.
+  function fold(id, node, line = null) {
+    if (!node || !node.classList || !node.classList.contains('card')) return node;
+    const head = node.querySelector(':scope > .card-head');
+    if (!head) return node;
+    const sum = put(el('summary', { class: 'card-head' }), Array.from(head.childNodes));
+    if (line) {
+      const old = sum.querySelector('.sub');
+      if (old) { old.textContent = line; old.title = line; } else put(sum, el('span', { class: 'sub', text: line, title: line }));
+    }
+    return put(el('details', { class: `${node.className} fold`, 'data-fold': id }, sum),
+      Array.from(node.childNodes).filter((c) => c !== head));
+  }
+  // 접는 칸 열림 상태 키: 시트 + (data-fold 또는 요약 글자). 다시 그린 뒤 같은 칸을 다시 엽니다.
+  const foldKey = (box) => `${S.tab}|${box.dataset.fold || ((box.querySelector(':scope > summary') || {}).textContent || '')}`;
+  const restored = new WeakSet();
+  function restoreFolds(root) {
+    root.querySelectorAll('details').forEach((box) => {
+      if (!box.open && S.open.has(foldKey(box))) { restored.add(box); box.open = true; }
+    });
   }
   // [10-07] 알림 띠. 'warn' = 노랑(국내 매매 꺼짐·점검), 'err' = 빨강(자료 오류).
   //   자료가 오래됐다는 안내(#stale)는 회색 띠로 따로 보입니다(style.css .stale-banner).
@@ -892,15 +916,13 @@
 
   // ------------------------------------------------------------------ 화면: 홈
   function statusPills(d) {
-    const st = d.status || {};
-    const pill = (label, on) => el('span', { class: `pill ${on ? 'on' : 'off'}` }, el('span', { class: 'dot' }), `${label} ${on ? '켜짐' : '꺼짐'}`);
     const kr = d.kr || {}, us = d.us || {}, rules = d.rules || {};
     // [09-28 화면 정리] 혼합1은 예전 국면 점수를 쓰지 않습니다.
     // [10-07] 국내도 시장 필터가 있습니다(10-01 결정: 주간 점검 날 코스피 < 60일선이면 그 주 신규 매수 멈춤).
     //   판정은 주간 점검 때 장부(kr_h1_book.json)에 남긴 값을 그대로 씁니다. 미국은 동일가중 지수 100일선 필터.
     const mk = rules.kr_h1 ? krMarket(d.kr_h1, (d.rank_now || {}).kr) : null;
+    // [12-17 W1] 국내·미국 매매 켜짐/꺼짐은 맨 위 요약 바에 늘 보이므로 여기서는 시장 필터만 둡니다.
     return el('div', { class: 'pills' },
-      pill('국내 매매', st.kr_trading), pill('미국 매매', st.us_trading),
       rules.kr_h1 ? (mk ? el('span', { class: `pill ${mk.state === 'block' ? 'paused' : mk.state === 'ok' ? 'on' : ''}`, title: mk.text }, el('span', { class: 'dot' }), mk.short) : null)
         : el('span', { class: 'pill' }, `국내 국면 ${isNum(kr.regime) ? kr.regime : '?'}/3`),
       rules.us_h1 ? usMarketPill(us) : el('span', { class: 'pill' }, `미국 국면 ${isNum(us.regime) ? us.regime : '?'}/2`));
@@ -1109,7 +1131,7 @@
     }
     if ((m.notes || []).length) lines.push(`빠진 자료: ${m.notes.join(', ')}`);
     lines.forEach((text) => body.push(el('p', { class: 'muted', text })));
-    return card('시장 요약', `${mmdd(m.asof)} 종가 기준 · 보여 주기만`, ...body);
+    return fold('market', card('시장 요약', `${mmdd(m.asof)} 종가 기준 · 보여 주기만`, ...body));
   }
   // [11-12] 베어마켓 점검표 (미국 · 한국 각각). 기준을 넘은 항목에 ☑. 보여 주기만 · 봇 매매와 무관.
   function bearCard(d, market) {
@@ -1117,18 +1139,22 @@
     const m = b && b.markets && b.markets[market];
     if (!m || !(m.rows || []).length) return null;
     const name = market === 'US' ? '미국' : '한국';
-    const row = (r) => el('div', { class: 'item bear-row' },
-      el('span', { class: `chk ${r.checked ? 'on' : r.checked === false ? 'off' : 'none'}`, 'aria-label': r.checked ? '기준 넘음' : r.checked === false ? '기준 안 넘음' : '자료 없음',
-                   text: r.checked ? '☑' : r.checked === false ? '☐' : '—' }),
-      el('div', {},
-        el('div', { class: 'title' }, r.label, r.danger ? [' ', chip('위험', 'warn')] : null),
-        el('div', { class: 'detail', text: `지금: ${r.value || NONE}${r.asof ? ` (${String(r.asof).slice(0, 10)})` : ''}` }),
-        el('div', { class: 'detail muted', text: `기준: ${r.basis || NONE}` })));
+    // [12-17 W2] 항목마다 한 줄(체크 · 이름 · 지금 값 앞부분)만 보이고 누르면 지금 값·기준이 펼쳐집니다. 기준을 넘은 항목이 위로.
+    const short = (v) => String(v || NONE).split(/ · | \(/)[0];
+    const row = (r) => el('details', { class: 'bear-fold', 'data-fold': `bear-${market}-${r.label}` },
+      el('summary', {},
+        el('span', { class: `chk ${r.checked ? 'on' : r.checked === false ? 'off' : 'none'}`, 'aria-label': r.checked ? '기준 넘음' : r.checked === false ? '기준 안 넘음' : '자료 없음',
+                     text: r.checked ? '☑' : r.checked === false ? '☐' : '—' }),
+        el('span', { class: 'title' }, r.label, r.danger ? [' ', chip('위험', 'warn')] : null),
+        el('span', { class: 'bear-now num', text: short(r.value) })),
+      el('div', { class: 'detail', text: `지금: ${r.value || NONE}${r.asof ? ` (${String(r.asof).slice(0, 10)})` : ''}` }),
+      el('div', { class: 'detail muted', text: `기준: ${r.basis || NONE}` }));
+    const rank = (r) => (r.checked === true ? 0 : r.checked === false ? 1 : 2);
     const on = (m.rows || []).filter((r) => r.checked);
     return card(`베어마켓 점검 · ${name}`, `체크 ${fmtNum(m.count)} / ${fmtNum(m.total)}${m.items > m.total ? ` · 자료 없음 ${fmtNum(m.items - m.total)}` : ''} · ${b.built_at ? String(b.built_at).slice(5, 16).replace('T', ' ') : NONE}`,
       on.length ? el('p', { class: 'muted', text: `기준 넘은 항목: ${on.map((r) => r.label.replace(/\s*\(.*\)$/, '')).join(', ')}` }) : null,
-      el('div', { class: 'list' }, m.rows.map(row)),
-      el('p', { class: 'muted', text: '체크가 많을수록 하락장 신호가 겹친 상태입니다. 보여 주기만 하며 봇 매매와는 관계없습니다.' }));
+      el('div', { class: 'list bear-list' }, m.rows.slice().sort((a, b) => rank(a) - rank(b)).map(row)),
+      el('p', { class: 'muted', text: '체크가 많을수록 하락장 신호가 겹친 상태입니다. 항목을 누르면 지금 값과 기준이 보입니다. 보여 주기만 하며 봇 매매와는 관계없습니다.' }));
   }
   // [11-12] 베어마켓 점검 탭: 미국 · 한국 각각 지금 상황만 (홈에서 옮김)
   function renderBear(d) {
@@ -1163,10 +1189,10 @@
         (s.bottom || []).length ? el('div', { class: 'detail', text: `약함 ${rate(s.bottom)}` }) : null));
     };
     const when = String(t.fetched_at || '').slice(11, 16);
-    return card('토스 수급·섹터 순위', `${mmdd(t.day)} ${when} 기준 · ${t.final ? '20시 확정' : '20시까지 바뀜'} · KRX+NXT`,
+    return fold('toss', card('토스 수급·섹터 순위', `${mmdd(t.day)} ${when} 기준 · ${t.final ? '20시 확정' : '20시까지 바뀜'} · KRX+NXT`,
       el('div', { class: 'list' }, [block('frgn', '외국인'), block('inst', '기관'), block('indiv', '개인'),
         secRow('1d', '오늘'), secRow('1w', '1주'), secRow('1mo', '1개월')].filter(Boolean)),
-      el('p', { class: 'muted', text: '★ = 보유 종목 · 섹터는 토스 자체 분류 · 보여 주기만이며 봇 매매와 무관합니다.' }));
+      el('p', { class: 'muted', text: '★ = 보유 종목 · 섹터는 토스 자체 분류 · 보여 주기만이며 봇 매매와 무관합니다.' })));
   }
 
   function leadersCard(d) {
@@ -1182,17 +1208,17 @@
     const item = (r) => el('div', { class: 'item' },
       chip(r.tier, r.tier === '엄격' ? 'core' : r.tier === '늦춤' ? 'watch' : ''),
       el('div', {},
-        el('div', { class: 'title' }, r.name, r.sector ? el('span', { class: 'muted', style: 'font-weight:400;font-size:12px', text: ` ${r.sector}` }) : null),
+        el('div', { class: 'title' }, r.name, r.sector ? el('span', { class: 'muted', style: 'font-weight:400;font-size:11px', text: ` ${r.sector}` }) : null),
         el('div', { class: 'detail', text: `코스피 대비 20일 ${fmtPp(r.rs20, 0)} · 60일 ${fmtPp(r.rs60, 0)} · 120일 ${fmtPp(r.rs120, 0)} · 52주 고점 대비 ${fmtPct(r.hi250, 0)}` }),
         el('div', { class: 'detail', text: `함께 순매수 ${r.streak >= 2 ? `${fmtNum(r.streak)}주 연속` : `6주 중 ${fmtNum(r.wk6)}주`} · 4주 외국인 ${fmtEok(r.f4)} / 기관 ${fmtEok(r.i4)}` }),
         el('div', { class: 'detail', text: `${r.earn || NONE}${r.miss ? ` · 부족: ${r.miss}` : ''}` }),
         (isNum(r.tf) || isNum(r.ti) || (r.tsec || []).length)
           ? el('div', { class: 'detail', text: `오늘(토스) 외국인 ${isNum(r.tf) ? fmtEok(r.tf) : NONE} / 기관 ${isNum(r.ti) ? fmtEok(r.ti) : NONE}${(r.tsec || []).length ? ` · 강한 섹터 ${r.tsec.join('·')}` : ''}` })
           : null));
-    return card('주도주 후보', `수급 ${span} · 가격 ${mmdd(L.asof)} · 엄격 ${fmtNum((L.strict || []).length)} · 늦춘 조건 ${fmtNum((L.relaxed || []).length)}`,
+    return fold('leaders', card('주도주 후보', `수급 ${span} · 가격 ${mmdd(L.asof)} · 엄격 ${fmtNum((L.strict || []).length)} · 늦춘 조건 ${fmtNum((L.relaxed || []).length)}`,
       el('p', { class: 'muted', text: `대상 ${fmtNum(c.universe)}종목 중 지수보다 강함 ${fmtNum(c.strong)} · 외국인·기관 함께 순매수 ${fmtNum(c.flow)} · 실적 늘음 ${fmtNum(c.earn)} · 실적 기준: ${earnBase}` }),
       rows.length ? el('div', { class: 'list' }, rows.map(item)) : empty('조건에 맞는 종목이 없습니다'),
-      el('p', { class: 'muted', text: `엄격 = ${fmtNum(L.need_streak)}주 연속 함께 순매수 + 지수보다 강함 + 실적 연속 성장 · 늦춤 = 4주 합 둘 다 순매수 + 6주 중 3주 이상 + 실적 한 번 늘음 · 거의 = 강함 + 하나만 부족. 자료로 거른 결과이며 매매 신호가 아닙니다 (봇 매매와 무관).` }));
+      el('p', { class: 'muted', text: `엄격 = ${fmtNum(L.need_streak)}주 연속 함께 순매수 + 지수보다 강함 + 실적 연속 성장 · 늦춤 = 4주 합 둘 다 순매수 + 6주 중 3주 이상 + 실적 한 번 늘음 · 거의 = 강함 + 하나만 부족. 자료로 거른 결과이며 매매 신호가 아닙니다 (봇 매매와 무관).` })));
   }
 
   // ------------------------------------------------------------------ 고른 종목 상세 (차트 + 아래 탭)
@@ -1377,6 +1403,56 @@
       warns.length ? el('details', { class: 'note-more' }, el('summary', { class: sh.stale ? 'warn-text' : '', text: `주의 ${warns.length}건` }),
         el('ul', {}, warns.map((w) => el('li', { text: w })))) : null);
   }
+  // [11-03 웹 고도화 3] 전체 자산 = 토스 국내(예수금 포함) + 토스 미국(평가 + 매수 가능 · 원화 환산) + 신한 주식(예수금 제외)
+  //   [12-17] 홈 카드와 요약 바(W1)가 같은 값을 쓰게 함수로 뺐습니다.
+  function assetTotals(d) {
+    const kr = d.kr || {}, us = d.us || {};
+    const sum = kr.summary;
+    const fx = usdKrw(d);
+    const usTotal = isNum(us.value) ? us.value + (isNum(us.buying_power) ? us.buying_power : 0) : null;
+    const shEval = ((d.shinhan || {}).summary || {}).eval;
+    const parts = [];
+    if (sum) parts.push({ label: '토스 국내', krw: sum.total, text: fmtWon(sum.total) });
+    if (isNum(usTotal)) parts.push({ label: '토스 미국', krw: fx ? usTotal * fx : null, text: `${fmtUsd(usTotal)}${fx ? ` (${fmtCompact(usTotal * fx)}원)` : ''}` });
+    if (isNum(shEval)) parts.push({ label: '신한 주식', krw: shEval, text: fmtWon(shEval) });
+    const grand = parts.length > 1 && parts.every((p) => isNum(p.krw)) ? parts.reduce((a, p) => a + p.krw, 0) : null;
+    return { sum, parts, grand };
+  }
+  // [12-17 W1] 확인할 것 목록(경고 배지): 자료 오류 · 점검 알림 · '지금 확인'. 국내 매매 꺼짐은 알약이 따로 보여 주므로 뺍니다.
+  function alertItems(d) {
+    const off = (d.status || {}).kr_trading === false;
+    const errs = (d.errors || []).length ? [`일부 자료를 만들지 못함: ${d.errors.join(', ')}`] : [];
+    const health = (d.health || []).filter((h) => !(off && h.key === 'kr_off')).map((h) => `[점검] ${h.message || h.title || ''}`);
+    const urgent = ((d.today || {}).urgent || []).filter((r) => !(off && r.kind === 'info' && r.market === '국내' && /매매가 꺼져/.test(r.title || '')))
+      .map((r) => r.title || '');
+    return errs.concat(health, urgent).filter(Boolean);
+  }
+  // [12-17 W1] 요약 바: 어느 시트에서든 맨 위에 핵심만(국내·미국 자동 매매 · 총자산 · 오늘 손익 · 봇 손익 · 확인할 것).
+  //   지금 발행되는 값만 씁니다(자료 형식 그대로). 알약·배지를 누르면 그 시트로 한 번에 갑니다.
+  function drawSummary(d) {
+    const bar = $('#sumbar');
+    if (!bar || !d) return;
+    const st = d.status || {}, kr = d.kr || {};
+    const { sum, grand } = assetTotals(d);
+    const total = isNum(grand) ? grand : sum ? sum.total : null;
+    const go = (tab) => () => { S.tab = tab; savePref('tab', tab); render(); $('#view').scrollTop = 0; };
+    const pill = (label, on, tab) => el('button', { type: 'button', class: `sb-pill ${on === true ? 'on' : on === false ? 'off' : ''}`,
+      title: `${label} 자동 매매 ${on === true ? '켜짐' : on === false ? '꺼짐' : '모름'} · 누르면 ${label} 시트`, onClick: go(tab) },
+      `${label} `, el('b', { text: on === true ? 'ON' : on === false ? 'OFF' : '?' }));
+    const kv = (k, v, tone = '', extra = '') => el('span', { class: `sb-kv ${extra}` }, el('span', { class: 'sb-k', text: k }), el('span', { class: `sb-v num ${tone}`, text: v }));
+    const items = alertItems(d);
+    bar.replaceChildren();
+    put(bar,
+      pill('국내', st.kr_trading === true ? true : st.kr_trading === false ? false : null, 'kr'),
+      pill('미국', st.us_trading === true ? true : st.us_trading === false ? false : null, 'us'),
+      kv(isNum(grand) ? '전체 자산' : '총자산', fmtWon(total)),
+      sum ? kv('국내 오늘', `${fmtWon(sum.day)} ${fmtPct(sum.day_rate)}`, cls(sum.day)) : null,
+      kr.bot ? kv('봇 손익', `${fmtWon(kr.bot.pl)} ${fmtPct(kr.bot.pl_rate)}`, cls(kr.bot.pl), 'sb-wide') : null,
+      el('button', { type: 'button', class: `sb-badge ${items.length ? '' : 'ok'}`, title: items.length ? items.join('\n') : '확인할 것이 없습니다',
+        'aria-label': items.length ? `확인할 것 ${items.length}건 · 누르면 홈` : '확인할 것 없음', onClick: go('home'),
+        text: items.length ? `⚠ ${items.length}` : '확인 0' }));
+    bar.hidden = false;
+  }
   function renderHome(d) {
     const out = [];
     const kr = d.kr || {}, us = d.us || {};
@@ -1388,15 +1464,7 @@
     (d.health || []).filter((h) => !(off && h.key === 'kr_off'))
       .forEach((h) => out.push(alertBox('warn small', null, el('div', { class: 'alert-line', text: `[점검] ${h.message}` }))));
     const today = todayLine(d);
-    // [11-03 웹 고도화 3] 전체 자산 = 토스 국내(예수금 포함) + 토스 미국(평가 + 매수 가능 · 원화 환산) + 신한 주식(예수금 제외)
-    const fx = usdKrw(d);
-    const usTotal = isNum(us.value) ? us.value + (isNum(us.buying_power) ? us.buying_power : 0) : null;
-    const shEval = ((d.shinhan || {}).summary || {}).eval;
-    const parts = [];
-    if (sum) parts.push({ label: '토스 국내', krw: sum.total, text: fmtWon(sum.total) });
-    if (isNum(usTotal)) parts.push({ label: '토스 미국', krw: fx ? usTotal * fx : null, text: `${fmtUsd(usTotal)}${fx ? ` (${fmtCompact(usTotal * fx)}원)` : ''}` });
-    if (isNum(shEval)) parts.push({ label: '신한 주식', krw: shEval, text: fmtWon(shEval) });
-    const grand = parts.length > 1 && parts.every((p) => isNum(p.krw)) ? parts.reduce((a, p) => a + p.krw, 0) : null;
+    const { parts, grand } = assetTotals(d);
     const hero = card(isNum(grand) ? '전체 자산' : '총자산', isNum(grand) ? '토스 국내·미국 + 신한 주식(신한 예수금 제외)' : '국내 계좌 · 예수금 포함',
       el('div', { class: 'hero num', text: isNum(grand) ? fmtWon(grand) : sum ? fmtWon(sum.total) : NONE }),
       isNum(grand) ? el('div', { class: 'asset-parts' }, parts.map((p) => el('span', { class: 'part' }, el('span', { class: 'k', text: p.label }), ' ', el('b', { class: 'num', text: p.text }),
@@ -1410,7 +1478,7 @@
       shinhanLine(d.shinhan),
       el('div', { style: 'margin-top:10px' }, statusPills(d)),
       (d.rules || {}).kr_h1 ? krMarketLine(d.kr_h1, (d.rank_now || {}).kr) : null,
-      d.status && d.status.us_status ? el('div', { class: 'muted', style: 'font-size:12.5px;margin:4px 0 6px', text: `미국 상태: ${d.status.us_status}` }) : null);
+      d.status && d.status.us_status ? el('div', { class: 'muted', style: 'font-size:13px;margin:4px 0 6px', text: `미국 상태: ${d.status.us_status}` }) : null);
     out.push(hero);
     out.push(mapCard(d));                    // [10-16] 히트맵 시트를 홈으로 합침
     // 히트맵 칸을 누르면 일봉 상세를 옆(넓은 화면)·위(휴대폰)에 엽니다. 다른 탭과 같은 방식.
@@ -1480,7 +1548,6 @@
       tile('평가손익', s ? fmtWon(s.pl) : '—', s ? fmtPct(s.pl_rate) : '', s ? cls(s.pl) : ''),
       tile('오늘 손익', s ? fmtWon(s.day) : '—', s ? fmtPct(s.day_rate) : '', s ? cls(s.day) : ''),
       tile('봇 운용 손익', kr.bot ? fmtWon(kr.bot.pl) : '—', kr.bot ? `${fmtPct(kr.bot.pl_rate)} · 운용 ${fmtCompact(kr.bot.cost)}` : '봇 보유 없음', kr.bot ? cls(kr.bot.pl) : '')));
-    out.push(assetCompareCard(kr));
     const pick = pickRow('KR');
     const KR_LABEL = { core: '모멘텀', watch: '눌림목', manual: '직접', park: '파킹' };
     const holds = kr.holdings || [];
@@ -1517,6 +1584,7 @@
         { label: '평단', right: true, cell: (h) => fmtPrice(h.avg) },
         { label: '수량', right: true, cell: (h) => fmtQty(h.qty) },
       ].filter(Boolean), holds, { onPick: pick, selected: S.pick, key: (h) => `KR:${h.symbol}` }) : empty('보유 종목이 없습니다')));
+    out.push(assetCompareCard(kr));            // [12-17 W5] 보유 표가 먼저, 봇 vs 코스피는 그 아래
     const rules = d.rules || {};
     const idle = [];
     if (rules.kr_h1) idle.push(h1PlanCard(d.kr_h1, 'KR', pick, d));
@@ -1676,8 +1744,11 @@
         + (isB ? ' · 규칙 B 는 계획 매수를 월 점검 날 한 번만 함(빈자리는 다음 날부터 그날 순위로 채움)' : '')
         + (full ? ` · 그날 주식 비중 ${fmtPct(l.share, 1)}로 한도(${fmtPct(l.target, 0)})에 닿아 살 돈이 남지 않음` : '') });
     }
+    // [12-17 W2] 규칙 설명은 접어 두고(한 줄 요약), 시장 필터·목록은 그대로 보입니다.
     return card(title, sub,
-      el('dl', { class: 'rulebox' }, rules.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])),
+      el('details', { class: 'rule-more', 'data-fold': `rules-${market}` },
+        el('summary', { text: `규칙 보기 · ${rules.map(([k]) => k).join(' · ')}` }),
+        el('dl', { class: 'rulebox' }, rules.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })]))),
       market === 'KR' ? krMarketLine(plan, (d.rank_now || {}).kr) : null,
       el('h3', { class: 'minor', text: `자격 상위 ${(plan.top || []).length}` }),
       (plan.top || []).length ? list(plan.top) : empty('자격 있는 종목이 없습니다'),
@@ -1690,9 +1761,10 @@
       blocked.length ? list(blocked, [{ label: '구분', cell: () => '시장 필터로 이번 주 안 삼' }]) : null,
       !sell.length && !buy.length && !left.length && !blocked.length ? empty(isB ? '이번 달 매도·매수 없음' : '이번 주 매도·매수 없음') : null,
       // [11-03 웹 고도화 6] 순위·자격은 됐지만 새로 사지 않은 종목(보유 종목은 그대로 둠)
-      lowMom.length || notHigh.length ? el('h3', { class: 'minor', text: `새로 사지 않음 ${lowMom.length + notHigh.length}` }) : null,
-      lowMom.length ? list(lowMom, [{ label: '이유', cell: () => `12-1 ${fmtPct(isNum(plan.min_mom) ? plan.min_mom : 0, 0)} 미만` }]) : null,
-      notHigh.length ? list(notHigh, [{ label: '이유', cell: () => '60일 신고가 아님' }]) : null);
+      lowMom.length || notHigh.length ? el('details', { class: 'minor-more', 'data-fold': `nobuy-${market}` },
+        el('summary', { text: `새로 사지 않음 ${lowMom.length + notHigh.length}` }),
+        lowMom.length ? list(lowMom, [{ label: '이유', cell: () => `12-1 ${fmtPct(isNum(plan.min_mom) ? plan.min_mom : 0, 0)} 미만` }]) : null,
+        notHigh.length ? list(notHigh, [{ label: '이유', cell: () => '60일 신고가 아님' }]) : null) : null);
   }
 
   // ------------------------------------------------------------------ 화면: 미국
@@ -1705,18 +1777,19 @@
       tile('평가손익', fmtUsd(us.pnl), '', cls(us.pnl)),
       tile('오늘 손익', fmtUsd(us.day_pnl), '', cls(us.day_pnl)),
       tile('매수 가능', fmtUsd(us.buying_power), `${(d.rules || {}).us_h1 ? usMarketPill(us).textContent.replace('미국 ', '') : `국면 ${isNum(us.regime) ? us.regime : '?'}/2`} · 채점 ${(us.scan_date || '—').slice(5)}`)));
-    if (us.status) out.push(el('div', { class: 'card muted', style: 'font-size:14px', text: `미국 자동매매 상태: ${us.status}` }));
+    if (us.status) out.push(el('div', { class: 'card muted', style: 'font-size:13px', text: `미국 자동매매 상태: ${us.status}` }));
     const valuePoints = (us.history || []).map((p) => ({ x: p.date, y: p.value }));
+    const charts = [];                          // [12-17 W5] 보유 표 아래에 붙입니다
     if (comparePoints((us.vs_index || []).map((p) => ({ ...p, kospi: p.index }))).length >= 2) {
       // [11-03 웹 고도화 14] 봇 체결만으로 계산한 수익률 vs S&P500(입금·직접 매매가 섞이지 않음) · 평가금액 추이는 두 번째 단추
-      out.push(compareCard({ title: '봇 vs S&P500', points: us.vs_index.map((p) => ({ ...p, kospi: p.index })), idx: 'S&P500', mode: 'usAssetMode',
+      charts.push(compareCard({ title: '봇 vs S&P500', points: us.vs_index.map((p) => ({ ...p, kospi: p.index })), idx: 'S&P500', mode: 'usAssetMode',
         sub: '뉴욕 날짜 · 입금 영향 없음',
         note: '봇 = 봇이 산 종목(SGOV 포함)의 시간가중 수익률 · 현금·입금·직접 매매는 넣지 않음'
           + ({ tr: ' · SGOV 는 분배금 반영 종가', price: ' · SGOV 는 가격만(분배금 자료 없음)', none: ' · SGOV 일봉 없음(체결가로 둠)' }[(us.vs_index.at(-1) || {}).park] || ''),
         other: { label: '평가금액', note: '보유 평가금액(현금 제외) · 입금·매수로도 늘어남 · 봇 성과 아님', currency: 'USD', label2: '미국 평가금액', points: valuePoints } }));
     } else {
       const chartHost = el('div', { class: 'chart' });
-      out.push(card('미국 계좌 추이', 'USD · 뉴욕 날짜 기준', chartHost));
+      charts.push(card('미국 계좌 추이', 'USD · 뉴욕 날짜 기준', chartHost));
       queueMicrotask(() => lineChart(chartHost, valuePoints, { currency: 'USD', label: '미국 평가금액' }));
     }
     const pick = pickRow('US');
@@ -1734,6 +1807,7 @@
         : { label: '점수', right: true, cell: (h) => (isNum(h.score) ? `${isNum(h.entry) ? h.entry + '→' : ''}${h.score}` : '—') },
       { label: '손절까지', right: true, cell: (h) => (h.bot ? (isNum(h.stop_gap) ? fmtPct(h.stop_gap, 1) : '손절 없음') : '봇 미관리') },
     ].filter(Boolean), holds, { onPick: pick, selected: S.pick, key: (h) => `US:${h.symbol}` }) : empty('보유 종목이 없습니다')));
+    out.push(...charts);
     if ((d.rules || {}).us_h1) {
       return layout(pickPanel(d, 'US'), out, [h1PlanCard(us.h1, 'US', pick, d), rankNowCard((d.rank_now || {}).us, 'US', pick)]);
     }
@@ -1983,7 +2057,8 @@
     if (lost.length) notes.push(`시세 없음(지도에서 뺌): ${lost.join(', ')}`);
     queueMicrotask(() => treemap(host, groups, total, { colorKey, selected: selId, onPick: pick }));
     // [11-03 웹 고도화 9] 안내가 폰에서 10줄 넘던 것: 첫 줄만 보이고 나머지는 펼치기
-    return card('보유 종목 히트맵', `${by === 'sector' ? '업종별' : '계좌별'} · 칸을 누르면 일봉`, controls, shinhanHealth(d.shinhan), summary, host, mapLegend(colorKey),
+    // [12-17 W2] 접힘: 제목줄에 종목 수·금액·오늘 한 줄(펼치면 지도·표)
+    return fold('map', card('보유 종목 히트맵', `${by === 'sector' ? '업종별' : '계좌별'} · 칸을 누르면 일봉`, controls, shinhanHealth(d.shinhan), summary, host, mapLegend(colorKey),
       notes.length ? el('div', { class: 'chart-note', text: notes[0] }) : null,
       notes.length > 1 ? el('details', { class: 'note-more' }, el('summary', { text: `안내 ${notes.length - 1}개 더` }),
         el('ul', {}, notes.slice(1).map((n) => el('li', { text: n })))) : null,
@@ -1995,7 +2070,8 @@
         { label: '평가금액', right: true, cell: (it) => fmtMoney(it.money, it.currency) },
         { label: '업종', cell: (it) => it.sector },
         { label: '계좌', cell: (it) => it.account },
-      ], items, { onPick: pick, selected: selId, key: (it) => it.id })));
+      ], items, { onPick: pick, selected: selId, key: (it) => it.id }))),
+      summary ? Array.from(summary.children).slice(0, 2).map((c) => c.textContent.replace(/\s+/g, ' ').trim()).join(' · ') : null);
   }
 
   // ------------------------------------------------------------------ 화면: 성과
@@ -2126,13 +2202,14 @@
   function renderPaper(d) {
     const p = d.paper;
     if (!p || !(p.accounts || []).length) return [missing('가상투자')];
-    const accts = p.accounts;
+    // [12-17 W5] 지금 실계좌 규칙(새 규칙 · 지금 규칙) 계좌를 먼저, 옛 규칙(기존점수 · 혼합1 6-1) 계좌는 접어서 아래에
+    const age = (a) => (/새 규칙/.test(a.label || '') ? 0 : /지금 규칙/.test(a.label || '') ? 1 : 2);
+    const accts = p.accounts.slice().sort((a, b) => age(a) - age(b));
     const out = [];
     const pick = accts.find((a) => a.key === S.paperPick) || accts[0];
     const fm = (a, v) => fmtMoney(v, a.currency);
-
-    out.push(card('계좌별 수익률', `${p.started || ''} 시작 · 규칙은 계좌 이름에 표시 · 종가 기준`,
-      dense([
+    const nowAccts = accts.filter((a) => age(a) < 2), oldAccts = accts.filter((a) => age(a) === 2);
+    const acctTable = (rows) => dense([
         { label: '계좌', lead: true, cell: (a) => a.label },
         { label: '수익률', right: true, tone: (a) => cls(a.pl_rate), cell: (a) => fmtPct(a.pl_rate) },
         { label: '손익', right: true, tone: (a) => cls(a.pl), cell: (a) => fm(a, a.pl) },
@@ -2140,7 +2217,11 @@
         { label: '현금', right: true, cell: (a) => fmtPct(a.cash_rate, 0) },
         { label: '종목', right: true, cell: (a) => fmtNum(a.count) },
         { label: '매매', right: true, cell: (a) => (isNum(a.trades) ? `${fmtNum(a.trades)}건` : NONE) },
-      ], accts, { onPick: (a) => { S.paperPick = a.key; render(true); }, selected: pick.key, key: (a) => a.key })));
+      ], rows, { onPick: (a) => { S.paperPick = a.key; render(true); }, selected: pick.key, key: (a) => a.key });
+    out.push(card('계좌별 수익률', `${p.started || ''} 시작 · 규칙은 계좌 이름에 표시 · 종가 기준`,
+      acctTable(nowAccts.length ? nowAccts : accts),
+      nowAccts.length && oldAccts.length ? el('details', { class: 'minor-more', 'data-fold': 'paper-old' },
+        el('summary', { text: `옛 규칙 계좌 ${oldAccts.length}개 (기존점수 · 혼합1 6-1)` }), acctTable(oldAccts)) : null));
 
     out.push(el('div', { class: 'tiles' },
       tile('가장 높은 수익률', fmtPct(Math.max(...accts.map((a) => a.pl_rate))),
@@ -2169,7 +2250,7 @@
       ], pick.holdings) : empty('아직 담은 종목이 없습니다')));
 
     const recent = pick.recent || [];
-    out.push(card(`${pick.label} 최근 매매`, `최근 ${recent.length}건 · 전략별`,
+    out.push(fold('paper-recent', card(`${pick.label} 최근 매매`, `최근 ${recent.length}건 · 전략별`,
       recent.length ? dense([
         { label: '날짜', lead: true, cell: (r) => String(r.date || '').slice(5) },
         { label: '종목', cell: (r) => [stratChip(r), ' ', el('span', { class: 'sym', text: r.name || r.symbol })] },
@@ -2177,18 +2258,18 @@
         { label: '가격', right: true, cell: (r) => fmtPrice(r.price, pick.market) },
         { label: '수익률', right: true, tone: (r) => cls(r.realized_pct), cell: (r) => (isNum(r.realized_pct) ? fmtPct(r.realized_pct, 1) : NONE) },
         { label: '사유', cell: (r) => r.tag || '' },
-      ], recent) : empty('아직 매매가 없습니다')));
+      ], recent) : empty('아직 매매가 없습니다'))));
 
-    out.push(card(`${pick.label} 매수 안 한 이유`, `${(pick.skipped || []).length}건`,
+    out.push(fold('paper-skip', card(`${pick.label} 매수 안 한 이유`, `${(pick.skipped || []).length}건`,
       (pick.skipped || []).length ? dense([
         { label: '종목', lead: true, cell: (r) => r.name || r.symbol || '—' },
         { label: '단계', cell: (r) => r.stage || '' },
         { label: '이유', cell: (r) => r.why || '' },
-      ], pick.skipped) : empty('막힌 종목이 없습니다')));
+      ], pick.skipped) : empty('막힌 종목이 없습니다'))));
 
-    out.push(card('읽는 법', null, el('div', { class: 'note' },
+    out.push(fold('paper-help', card('읽는 법', '계좌 이름 읽는 법 · 계산 방식', el('div', { class: 'note' },
       el('p', { text: '기존점수 = 예전 점수 규칙(모멘텀 + 눌림목) · 혼합1(6-1) = 미국 규칙을 국내에 적용. 실계좌 규칙과 다른 비교용입니다.' }),
-      el('p', { class: 'muted', text: '하루 1회 종가로 계산한 근사(장중 손절·VI는 재현 안 됨).' }))));
+      el('p', { class: 'muted', text: '하루 1회 종가로 계산한 근사(장중 손절·VI는 재현 안 됨).' })))));
     return out;
   }
 
@@ -2245,7 +2326,7 @@
       chips.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.key === S.logFilter)));
       if (scroll) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
     };
-    LOG_FILTERS.forEach(([key, label]) => chips.append(el('button', { type: 'button', 'data-key': key, text: label, onClick: () => { S.logFilter = key; draw(true); } })));
+    LOG_FILTERS.forEach(([key, label]) => chips.append(el('button', { type: 'button', 'data-key': key, text: label, onClick: () => { S.logFilter = key; savePref('logFilter', key); draw(true); } })));
     select.addEventListener('change', () => { S.logDate = select.value; render(); });
     let timer;
     search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { S.logQuery = search.value; draw(true); }, 200); });
@@ -2338,6 +2419,8 @@
     const parts = { home: renderHome, kr: renderKR, us: renderUS, bear: renderBear, perf: renderPerf, paper: renderPaper, logs: renderLogs }[S.tab](S.data);
     const ticker = S.tab === 'home' ? null : tickerBar(S.data);   // 홈에는 전체 표가 있어 줄은 생략
     cells.replaceChildren(...(ticker ? [ticker] : []), ...parts);
+    restoreFolds(cells);
+    drawSummary(S.data);
     setFormulaBar();
     updateStamp();
     hideTip();
@@ -2350,24 +2433,48 @@
   }
 
   // ------------------------------------------------------------------ 시작
+  // [12-17 W6] 테마: 엑셀 밝게 → 엑셀 어둡게 → 터미널(트레이딩뷰풍 · 엑셀 장식 숨김) 차례로. 저장 안 했으면 기기 설정(밝게/어둡게).
+  const THEMES = ['light', 'dark', 'terminal'];
+  const THEME_NAME = { light: '엑셀 밝게', dark: '엑셀 어둡게', terminal: '터미널' };
   function applyTheme(theme) {
-    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+    if (THEMES.includes(theme)) document.documentElement.dataset.theme = theme;
     else delete document.documentElement.dataset.theme;
+    const now = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const next = THEMES[(THEMES.indexOf(now) + 1) % THEMES.length];
+    const b = $('#theme');
+    if (b) { b.title = `화면: ${THEME_NAME[now]} · 누르면 ${THEME_NAME[next]}`; b.setAttribute('aria-label', b.title); }
   }
+  // [12-17 W4] 마지막으로 본 시트·로그 필터를 이 기기에 기억합니다(편의용 · 저장이 막혀도 그대로 동작).
+  function loadPref(name) { try { return localStorage.getItem(`pref.${name}`); } catch (e) { return null; } }
+  function savePref(name, value) { try { localStorage.setItem(`pref.${name}`, String(value)); } catch (e) { /* 무시 */ } }
   async function start() {
-    try { applyTheme(localStorage.getItem('theme')); } catch (e) { /* 저장소 없음 */ }
+    try { applyTheme(localStorage.getItem('theme')); } catch (e) { applyTheme(null); }
+    const lastTab = loadPref('tab');
+    if (lastTab && SHEETS[lastTab]) S.tab = lastTab;
+    const lastLog = loadPref('logFilter');
+    if (lastLog && LOG_FILTERS.some((f) => f[0] === lastLog)) S.logFilter = lastLog;
+    // 접는 칸을 열고 닫으면 기억합니다(다시 그린 뒤 같은 칸을 엶). 다시 그릴 때 연 것은 세지 않습니다.
+    $('#cells').addEventListener('toggle', (event) => {
+      const box = event.target;
+      if (!(box instanceof HTMLDetailsElement)) return;
+      if (restored.has(box)) { restored.delete(box); return; }
+      const key = foldKey(box);
+      if (box.open) S.open.add(key); else S.open.delete(key);
+      // 접혀 있던 칸 안의 차트·지도는 폭이 0 이라 펼칠 때 다시 그립니다.
+      if (box.open && box.querySelector('.chart, .tm-host')) render(true); else requestAnimationFrame(fillHeads);
+    }, true);
     $('#login-form').addEventListener('submit', onLogin);
     $('#lock').addEventListener('click', lock);
     $('#stamp').addEventListener('click', () => refresh(true));
     $('#theme').addEventListener('click', () => {
-      const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-      const next = dark ? 'light' : 'dark';
+      const now = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      const next = THEMES[(THEMES.indexOf(now) + 1) % THEMES.length];
       applyTheme(next);
       try { localStorage.setItem('theme', next); } catch (e) { /* 무시 */ }
       render(true);
     });
     document.querySelectorAll('.sheet-tabs button').forEach((b) => b.addEventListener('click', () => {
-      S.tab = b.dataset.tab; render(); $('#view').scrollTop = 0;
+      S.tab = b.dataset.tab; savePref('tab', S.tab); render(); $('#view').scrollTop = 0;
     }));
     let resizeTimer, lastW = window.innerWidth;
     window.addEventListener('resize', () => {
