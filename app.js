@@ -943,7 +943,10 @@
     // [11-04] VKOSPI 공포 구간이면 코스피가 일선 아래여도 새로 삼(필터 해제). vk = 지금 상태(다음 종가 매매 기준)
     const vk = plan.vkospi && typeof plan.vkospi === 'object' ? plan.vkospi : null;
     const released = !block && plan.market_release === true;
-    const verdict = block ? (vk && vk.on === true ? '점검 때는 새로 사지 않음' : '이번 주 새로 사지 않음 (매도·손절은 그대로)')
+    // [12-22] 해제 한도(60거래일)가 지나 해제가 끝났으면: 해제로 사던 주라도 이제 새로 사지 않음
+    const over = !!vk && vk.on === false && vk.expired === true;
+    const ended = released && over;
+    const verdict = ended ? 'VKOSPI 필터 해제가 끝나 새로 사지 않음 (매도·손절은 그대로)' : block ? (vk && vk.on === true ? '점검 때는 새로 사지 않음' : '이번 주 새로 사지 않음 (매도·손절은 그대로)')
       : released ? '60일선 아래지만 VKOSPI 공포 구간이라 필터 해제 · 이번 주 새로 삼' : '이번 주 새로 삼';
     // [11-03 웹 고도화 5] 점검 날 값과 함께 오늘(순위 저장 때) 값 · 막힌 주면 주중 회복 매수까지 남은 폭
     let now = '';
@@ -959,11 +962,12 @@
       now += vk.on
         ? ` · 지금 VKOSPI ${fmtNum(vk.value, 1)}${vd} 공포 구간 → 필터 해제${block ? ' · 다음 종가 매매에 주중 회복 매수 대상' : ''}`
           + (isNum(vk.lo) ? ` (${fmtNum(vk.lo, 0)} 밑이면 다시 켬)` : '')
+        : over ? ` · VKOSPI ${fmtNum(vk.value, 1)}${vd} 공포 구간이지만 해제 한도 ${isNum(vk.max_days) ? fmtNum(vk.max_days, 0) : '60'}거래일이 지남`
         : ` · VKOSPI ${fmtNum(vk.value, 1)}${vd}` + (isNum(vk.hi) ? ` (${fmtNum(vk.hi, 0)} 넘으면 필터 해제)` : '');
     }
-    const open = !block || (vk && vk.on === true);
-    return { state: block && !open ? 'block' : 'ok',
-             short: `국내 시장 필터 ${released || (block && open) ? '해제(VKOSPI)' : block ? '신규 매수 멈춤' : '매수 가능'}`,
+    const open = !ended && (!block || (vk && vk.on === true));
+    return { state: !open ? 'block' : 'ok',
+             short: `국내 시장 필터 ${ended ? '신규 매수 멈춤' : released || (block && open) ? '해제(VKOSPI)' : block ? '신규 매수 멈춤' : '매수 가능'}`,
              text: (where ? `${where} → ${verdict}` : verdict) + now, when };
   }
   function krMarketLine(plan, today = null) {
@@ -1057,14 +1061,20 @@
     const digits = Math.abs(row.price) >= 1000 ? 0 : 2;
     return row.currency === 'USD' ? fmtUsd(row.price, digits) : fmtNum(row.price, digits);
   }
+  // [12-18] 위쪽 지표 줄을 전광판처럼 옆으로 흐르게 합니다. 같은 묶음을 두 번 이어 붙여 끊김 없이 돌고,
+  //   마우스를 올리거나 눌러 초점이 가면 멈춥니다. 기기에서 '동작 줄이기'를 켜면 흐르지 않고 손으로 넘깁니다(style.css).
+  //   다시 그려도(새로고침·시트 이동) 제자리에서 이어 가도록 시작 위치를 지금 시각으로 맞춥니다.
   function tickerBar(d) {
     const rows = ((d.brief || {}).items || []).filter((r) => isNum(r.price));
     if (!rows.length) return null;
-    return el('div', { class: 'ticker', role: 'list', 'aria-label': '시장 지표' },
-      rows.map((r) => el('div', { class: `tk ${r.stale ? 'old' : ''}`, role: 'listitem', title: `${r.as_of || ''}${r.stale ? ' · 갱신 실패, 직전 값' : ''}` },
+    const group = (copy) => el('div', copy ? { class: 'tk-group', 'aria-hidden': 'true' } : { class: 'tk-group', role: 'list', 'aria-label': '시장 지표' },
+      rows.map((r) => el('div', { class: `tk ${r.stale ? 'old' : ''}`, role: copy ? null : 'listitem', title: `${r.as_of || ''}${r.stale ? ' · 갱신 실패, 직전 값' : ''}` },
         el('b', { text: r.label }),
         el('span', { class: 'v', text: briefValue(r) }),
         el('span', { class: `c ${cls(r.change)}`, text: fmtPct(r.change, 2) }))));
+    const dur = Math.max(20, rows.length * 4);                      // 지표 하나에 4초 · 최소 20초 한 바퀴
+    const at = (Date.now() / 1000) % dur;
+    return el('div', { class: 'ticker marquee', style: `--tk-dur: ${dur}s; --tk-delay: -${at.toFixed(2)}s` }, group(false), group(true));
   }
   function briefCard(d) {
     const brief = d.brief || {};
@@ -1589,7 +1599,7 @@
     const idle = [];
     if (rules.kr_h1) idle.push(h1PlanCard(d.kr_h1, 'KR', pick, d));
     if (rules.kr_h1) idle.push(rankNowCard((d.rank_now || {}).kr, 'KR', pick,
-      (d.kr_h1 || {}).market_block === true && !(((d.kr_h1 || {}).vkospi || {}).on === true)));   // [11-04] VKOSPI 해제면 막지 않음
+      (krMarket(d.kr_h1, (d.rank_now || {}).kr) || {}).state === 'block'));   // [11-04] VKOSPI 해제면 막지 않음 · [12-22] 해제 한도가 지났으면 막음
     const watch = d.watchlist || [];
     if (rules.kr_watch_buy !== false) out.push(card('눌림목 관찰목록', `${watch.length}종목 · 전일 종가 기준`, watch.length ? dense([
       // 지지선이 무엇인지가 핵심입니다. 진입 방식 이름에서 선 이름만 뽑습니다.
@@ -2417,7 +2427,7 @@
     S.width = cells.clientWidth || window.innerWidth;
     document.querySelectorAll('.sheet-tabs button').forEach((b) => (b.dataset.tab === S.tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
     const parts = { home: renderHome, kr: renderKR, us: renderUS, bear: renderBear, perf: renderPerf, paper: renderPaper, logs: renderLogs }[S.tab](S.data);
-    const ticker = S.tab === 'home' ? null : tickerBar(S.data);   // 홈에는 전체 표가 있어 줄은 생략
+    const ticker = tickerBar(S.data);   // [12-18] 홈에도 맨 위에 흐르는 지표 줄(사용자 요청 · 아래 시장 지표 표는 그대로)
     cells.replaceChildren(...(ticker ? [ticker] : []), ...parts);
     restoreFolds(cells);
     drawSummary(S.data);

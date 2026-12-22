@@ -460,6 +460,21 @@ select, .search {
 .ticker .tk .v { font-variant-numeric: tabular-nums; font-weight: 600; }
 .ticker .tk .c { font-variant-numeric: tabular-nums; font-size: 13px; }
 .ticker .tk.old { opacity: .55; }
+/* [12-18] 전광판: 두 묶음이 각자 자기 폭만큼 왼쪽으로 움직여 끊김 없이 이어집니다. 묶음은 최소 줄 폭이라 지표가 적어도 빈칸이 안 보입니다. */
+.ticker.marquee { overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent); }
+.ticker.marquee .tk-group { flex: none; display: flex; min-width: 100%; justify-content: space-around;
+  animation: tk-scroll var(--tk-dur, 40s) linear var(--tk-delay, 0s) infinite; will-change: transform; }
+.ticker.marquee .tk:last-child { border-right: 1px solid var(--grid); }
+.ticker.marquee:hover .tk-group, .ticker.marquee:focus-within .tk-group { animation-play-state: paused; }
+@keyframes tk-scroll { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .ticker.marquee { overflow-x: auto; -webkit-mask-image: none; mask-image: none; }
+  .ticker.marquee .tk-group { animation: none; justify-content: flex-start; }
+  .ticker.marquee .tk-group[aria-hidden="true"] { display: none; }
+  .ticker.marquee .tk:last-child { border-right: 0; }
+}
 
 table.dense { font-size: 13px; }
 table.dense th { padding: 0 8px; font-size: 11px; letter-spacing: .02em;
