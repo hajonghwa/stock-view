@@ -207,7 +207,6 @@ button { cursor: pointer; }
 
 /* 시트: 왼쪽 행 번호 · 위쪽 열 글자 · 격자무늬 바탕 */
 .view { flex: 1; min-height: 0; overflow: auto; background: var(--page); display: flex; flex-direction: column; }
-.view.refreshing { opacity: .55; transition: opacity .2s; }
 .sheet {
   flex: 1 0 auto; display: grid; grid-template-columns: var(--head-w) minmax(0, 1fr);
   grid-template-rows: var(--head-h) 1fr;
@@ -326,11 +325,6 @@ button { cursor: pointer; }
 .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
 @media (min-width: 820px) { .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .tiles.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }   /* [11-10] 좁은 옆 칸에 넣는 값 칸(시장 요약)은 늘 2칸 */
-/* [11-12] 베어마켓 점검표: 체크 칸 */
-.bear-row { grid-template-columns: 22px 1fr; padding: 8px 0; }
-.bear-row .chk { font-size: 17px; line-height: 1; align-self: start; padding-top: 1px; }
-.bear-row .chk.on { color: var(--warning); font-weight: 700; }
-.bear-row .chk.off, .bear-row .chk.none { color: var(--ink-2); }
 .tile { background: var(--surface); border: 1px solid var(--grid); margin: 0 -1px -1px 0; padding: 2px 8px;
   min-width: 0; height: calc(var(--cell-h) * 3); overflow: hidden; }
 .tile .label { font-size: 11px; color: var(--ink-2); }
@@ -372,11 +366,6 @@ button { cursor: pointer; }
 .holdings { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 820px) { .holdings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .hold { min-width: 0; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); }
-.hold-top > * { min-width: 0; }
-.hold-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-.hold-name { font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hold-rate { flex: none; font-weight: 650; font-size: 15px; white-space: nowrap; }
-.hold-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--ink-2); margin-top: 4px; }
 .meter { margin-top: 10px; }
 .meter-bar { position: relative; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
 .meter-bar span { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 3px; background: var(--accent); }
@@ -426,7 +415,6 @@ select, .search {
 .chart .axis-line { stroke: var(--axis); stroke-width: 1; }
 .chart .series { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .area { fill: var(--accent); opacity: .1; }
-.chart .dd-area { fill: var(--down); opacity: .16; }
 .chart .dd-line { fill: none; stroke: var(--down); stroke-width: 2; stroke-linejoin: round; }
 .chart .cross { stroke: var(--axis); stroke-width: 1; }
 .chart .end-dot { stroke: var(--surface); stroke-width: 2; }
@@ -434,7 +422,7 @@ select, .search {
 .chart .bar-down { fill: var(--down); }
 .chart .hit { fill: transparent; }
 .chart .cell { stroke: var(--surface); stroke-width: 2; }
-.chart .cell:hover, .chart .bar-hit:hover + .bar { opacity: .8; }
+.chart .cell:hover { opacity: .8; }
 .legend { display: flex; gap: 14px; font-size: 11px; color: var(--ink-2); margin-top: 6px; flex-wrap: wrap; align-items: center; }
 .legend .ramp { display: inline-flex; gap: 2px; }
 .legend .ramp i { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
@@ -612,7 +600,6 @@ table.dense tbody tr[aria-selected="true"] td.lead { background: color-mix(in sr
 .log .warn { background: color-mix(in srgb, var(--warning) 16%, transparent); }
 .log .sys { color: var(--ink-2); }
 .log mark { background: color-mix(in srgb, var(--warning) 55%, transparent); color: inherit; border-radius: 3px; }
-.floating { position: sticky; bottom: 90px; margin-left: auto; display: block; }
 .small-button { border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 7px 12px; font-size: 13px; color: var(--ink-2); }
 
 /* [09-28 화면 정리] 혼합1 계획 카드의 작은 제목 */
@@ -704,7 +691,6 @@ article.card > .rulebox { padding: 6px 8px; }
 .tm-tile.on { box-shadow: inset 0 0 0 2px var(--ink); }
 .tm-name { font-weight: 700; line-height: 1.15; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tm-val { line-height: 1.15; font-variant-numeric: tabular-nums; }
-.tm-sub { font-size: 11px; line-height: 1.2; opacity: .85; font-variant-numeric: tabular-nums; }
 .tm-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 11px; margin: 4px 0 2px; }
 .tm-scale { display: inline-flex; gap: 2px; }
 .tm-scale i {
