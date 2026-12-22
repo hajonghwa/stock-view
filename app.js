@@ -22,6 +22,8 @@
     assetMode: 'bot', assetPeriod: 'all', usAssetMode: 'bot',     // [11-03] 미국 '봇 vs S&P500'
     perfScope: 'now',    // [11-03] 성과 탭: 'now' 지금 규칙만 · 'all' 전체
     mapScope: 'all', mapColor: 'day', mapGroup: 'sector',   // [10-16] 홈 히트맵: 범위·색·묶음
+    candle: 65,          // [12-23] 종목 차트에서 볼 봉 수(22 · 65 · 0 = 전체)
+    shut: new Set(),     // [12-23] 기본으로 펼친 칸(넓은 화면 히트맵)을 직접 접은 것
     open: new Set(),     // [12-17 W2] 펼쳐 둔 접는 칸(시트|이름). 2분마다 다시 그려도 그대로 둡니다.
   };
 
@@ -257,7 +259,7 @@
     }
   }
   function accept(envelope, data) {
-    S.iv = envelope.iv; S.data = data; S.lastFetch = Date.now();
+    S.iv = envelope.iv; S.data = fillNames(data); S.lastFetch = Date.now();
     $('#login').hidden = true;
     $('#app').hidden = false;
     render();
@@ -280,7 +282,7 @@
       }
       if (envelope.iv !== S.iv || force) {
         const data = await decrypt(envelope, S.key);
-        S.iv = envelope.iv; S.data = data;
+        S.iv = envelope.iv; S.data = fillNames(data);
         render(true);
       } else {
         updateStamp();
@@ -402,50 +404,54 @@
   function chartWidth(host) {
     return Math.max(280, Math.floor(host.clientWidth || (S.width - 64) || 600));
   }
-  function lineChart(host, points, { currency, height = 200, area = true, zero = false, kind = 'series', label = '' } = {}) {
+  // [12-23 전문 차트] 오른쪽 가격 축 · 월 눈금 · 끝값 딱지 · 십자선(축에 값·날짜) · 위쪽 값 줄. 손익(zero)은 0 위 빨강 · 아래 파랑.
+  function lineChart(host, points, { currency, height = 220, area = true, zero = false, kind = 'series', label = '' } = {}) {
     host.replaceChildren();
     const pts = points.filter((p) => isNum(p.y));
     if (pts.length < 2) { host.append(empty('그래프를 그릴 자료가 아직 부족합니다')); return; }
-    const W = chartWidth(host), H = height, L = 52, R = 14, T = 10, B = 24;
+    const W = chartWidth(host), H = height, L = 6, R = 58, T = 10, B = 22;
     const ys = pts.map((p) => p.y);
     let min = Math.min(...ys), max = Math.max(...ys);
     if (zero) { min = Math.min(0, min); max = Math.max(0, max); }
     const ticks = niceTicks(min, max);
     min = ticks[0]; max = ticks[ticks.length - 1];
-    const x = (i) => L + (i * (W - L - R)) / (pts.length - 1);
-    const y = (v) => T + ((max - v) * (H - T - B)) / (max - min || 1);
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': label });
-    for (const t of ticks) {
-      root.append(svg('line', { x1: L, x2: W - R, y1: y(t), y2: y(t), class: t === 0 && zero ? 'axis-line' : 'grid-line' }));
-      root.append(svg('text', { x: L - 8, y: y(t) + 4, 'text-anchor': 'end' },
-        fmtCompact(t, currency, ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : 0)));
-    }
-    const idx = [0, Math.floor((pts.length - 1) / 2), pts.length - 1];
-    [...new Set(idx)].forEach((i, n) => root.append(svg('text', { x: x(i), y: H - 6, 'text-anchor': n === 0 ? 'start' : n === 2 ? 'end' : 'middle' }, String(pts[i].x).slice(5))));
-    const d = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join('');
-    if (area) {
-      const base = zero ? y(0) : H - B;
-      root.append(svg('path', { d: `${d}L${x(pts.length - 1).toFixed(1)},${base}L${L},${base}Z`, class: kind === 'dd' ? 'dd-area' : 'area' }));
-    }
-    root.append(svg('path', { d, class: kind === 'dd' ? 'dd-line' : 'series' }));
     const last = pts.length - 1;
-    root.append(svg('circle', { cx: x(last), cy: y(pts[last].y), r: 4, class: 'end-dot', fill: kind === 'dd' ? css('--down') : css('--accent') }));
-    const cross = svg('line', { x1: 0, x2: 0, y1: T, y2: H - B, class: 'cross', visibility: 'hidden' });
-    const dot = svg('circle', { r: 4, class: 'end-dot', fill: kind === 'dd' ? css('--down') : css('--accent'), visibility: 'hidden' });
-    const hit = svg('rect', { x: L, y: 0, width: W - L - R, height: H, class: 'hit' });
-    root.append(cross, dot, hit);
-    const move = (ev) => {
-      const box = root.getBoundingClientRect();
-      const px = ((ev.clientX - box.left) * W) / box.width;
+    const x = (i) => L + (i * (W - L - R)) / last, y = (v) => T + ((max - v) * (H - T - B)) / (max - min || 1);
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': label });
+    const step = ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : 0;
+    const box = { W, H, L, R, T, B };
+    plotGrid(root, box, ticks.map((t) => ({ y: y(t), text: fmtCompact(t, currency, step) || '0', base: zero && t === 0 })), dateTicks(pts.map((p) => String(p.x)), W - L - R).map((t) => ({ x: x(t.i), text: t.text })), y(pts[last].y));
+    const d = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join('');
+    const base = zero ? y(0) : H - B, fillD = `${d}L${x(last).toFixed(1)},${base}L${L},${base}Z`;
+    const id = chartId();
+    if (zero && kind !== 'dd') {
+      // 0 기준으로 색을 나눕니다(위 = 이익 빨강 · 아래 = 손실 파랑)
+      const defs = svg('defs');
+      for (const [name, y0, h] of [['a', 0, Math.max(0, base)], ['b', base, Math.max(0, H - base)]]) {
+        const clip = svg('clipPath', { id: `${id}${name}` }); clip.append(svg('rect', { x: 0, y: y0, width: W, height: h })); defs.append(clip);
+      }
+      root.append(defs);
+      for (const [name, tone] of [['a', 'up'], ['b', 'down']]) {
+        root.append(svg('path', { d: fillD, class: `pl-area ${tone}`, 'clip-path': `url(#${id}${name})` }), svg('path', { d, class: `pl-line ${tone}`, 'clip-path': `url(#${id}${name})` }));
+      }
+    } else {
+      if (area) { root.append(fadeFill(id, kind === 'dd' ? 'dd' : 'main', kind === 'dd'), svg('path', { d: fillD, fill: `url(#${id})` })); }
+      root.append(svg('path', { d, class: kind === 'dd' ? 'dd-line' : 'series' }));
+    }
+    const tone = kind === 'dd' ? 'down' : zero ? (pts[last].y < 0 ? 'down' : 'up') : 'main';
+    root.append(svg('circle', { cx: x(last), cy: y(pts[last].y), r: 3.5, class: `end-dot ${tone}` }));
+    axisTag(root, box, y(pts[last].y), fmtCompact(pts[last].y, currency, step / 10 || 0) || '0', tone);
+    const cross = crossHair(root, box);
+    const read = el('div', { class: 'readout' });
+    const say = (i) => { read.replaceChildren(); put(read, el('b', { text: String(pts[i].x) }), el('span', { class: `num ${zero ? cls(pts[i].y) : ''}`, text: `${label ? `${label} ` : ''}${fmtMoney(pts[i].y, currency)}` })); };
+    say(last);
+    trackPointer(root, box, (px, py) => {
+      if (px === null) { cross.hide(); say(last); return; }
       const i = Math.max(0, Math.min(last, Math.round(((px - L) * last) / (W - L - R))));
-      cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
-      dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(pts[i].y)); dot.setAttribute('visibility', 'visible');
-      showTip(ev, fmtMoney(pts[i].y, currency), `${pts[i].x}${label ? ' · ' + label : ''}`);
-    };
-    hit.addEventListener('pointermove', move);
-    hit.addEventListener('pointerdown', move);
-    hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); hideTip(); });
-    host.append(root);
+      const v = max - ((py - T) * (max - min)) / (H - T - B);
+      cross.show(x(i), py, fmtCompact(v, currency, step / 10 || 0) || '0', String(pts[i].x).slice(5), y(pts[i].y)); say(i);
+    });
+    host.append(root, read);
   }
   // Keep indicator indices attached to the same candle, including missing-price filtering.
   // [11-03 웹 고도화 15] 5·20·60일 이동평균은 자르기 전 전체 일봉으로 계산합니다(예전: 폰에서 70봉으로 자른 뒤 계산해
@@ -463,17 +469,88 @@
              ma5: ma[5].slice(from), ma20: ma[20].slice(from), ma60: ma[60].slice(from) };
   }
 
+  // ---- [12-23 전문 차트] 모든 그래프가 같이 쓰는 부품 ----
+  let chartSeq = 0;
+  // 선명하게: 가는 선·봉을 화면 점(픽셀)에 딱 맞춥니다. 1px 선은 점 가운데, 봉 폭은 홀수 점(심지가 한가운데).
+  const dots = () => Math.max(1, (typeof window === 'object' && window.devicePixelRatio) || 1);
+  const snap = (v) => Math.round(v * dots()) / dots();
+  const hair = (v) => (Math.floor(v * dots()) + 0.5) / dots();
+  const oddWidth = (w) => { const n = Math.max(1, Math.floor(w * dots())); return (n % 2 ? n : n - 1) / dots(); };
+  const fmtVol = (v) => (v >= 1e8 ? `${fmtNum(v / 1e8, 1)}억` : v >= 1e4 ? `${fmtNum(v / 1e4, v >= 1e6 ? 0 : 1)}만` : fmtNum(v, 0));
+  const chartId = () => `ch${++chartSeq}`;
+  // 날짜 눈금: 달이 바뀌는 날(1월은 해) · 한 달이 안 되면 며칠 간격. 폭에 맞춰 솎아 냅니다.
+  function dateTicks(days, width) {
+    const n = days.length, max = Math.max(2, Math.floor(width / 58));
+    if (n < 2) return [];
+    let out = [];
+    days.forEach((d, i) => { if (i && d.slice(0, 7) !== days[i - 1].slice(0, 7)) out.push({ i, text: d.slice(5, 7) === '01' ? `${d.slice(0, 4)}년` : `${Number(d.slice(5, 7))}월` }); });
+    if (out.length < 2) {
+      const every = Math.max(1, Math.ceil(n / Math.min(max, 6)));
+      return days.map((d, i) => ({ i, text: d.slice(5) })).filter((_, i) => i % every === Math.floor(every / 2));
+    }
+    while (out.length > max) out = out.filter((_, i) => i % 2 === 0);
+    return out;
+  }
+  // 격자 + 오른쪽 축 글자 + 아래 날짜. lastY 와 겹치는 눈금 글자는 끝값 딱지에 자리를 내줍니다.
+  function plotGrid(root, { W, H, L, R, T, B }, rows, cols, ...busy) {
+    for (const c of cols) {
+      root.append(svg('line', { x1: hair(c.x), x2: hair(c.x), y1: T, y2: H - B, class: 'grid-line v' }));
+      if (c.x > L + 12 && c.x < W - R - 8) root.append(svg('text', { x: c.x, y: H - 6, 'text-anchor': 'middle' }, c.text));
+    }
+    for (const r of rows) {
+      root.append(svg('line', { x1: L, x2: W - R, y1: hair(r.y), y2: hair(r.y), class: r.base ? 'axis-line' : 'grid-line' }));
+      if (!busy.some((b) => Math.abs(b - r.y) < 15)) root.append(svg('text', { x: W - R + 7, y: r.y + 4 }, r.text));
+    }
+    root.append(svg('line', { x1: hair(W - R), x2: hair(W - R), y1: T, y2: H - B, class: 'axis-line edge' }));
+  }
+  const fadeFill = (id, tone, flip = false) => {
+    const defs = svg('defs'), g = svg('linearGradient', { id, x1: 0, x2: 0, y1: flip ? 1 : 0, y2: flip ? 0 : 1, class: `fade ${tone}` });
+    g.append(svg('stop', { offset: '0%', class: 'from' }), svg('stop', { offset: '100%', class: 'to' })); defs.append(g);
+    return defs;
+  };
+  // 오른쪽 축의 값 딱지
+  function axisTag(root, { W, R }, y, text, tone) {
+    root.append(svg('rect', { x: W - R + 2, y: y - 8, width: R - 3, height: 16, rx: 2, class: `tag-box ${tone}` }), svg('text', { x: W - R + 7, y: y + 4, class: `last-tag ${tone}` }, text));
+  }
+  // 십자선: 세로·가로 점선 + 축 위의 값·날짜 딱지 + 점
+  function crossHair(root, { W, H, L, R, T, B }) {
+    const hide = 'hidden', parts = {
+      v: svg('line', { y1: T, y2: H - B, class: 'cross', visibility: hide }), h: svg('line', { x1: L, x2: W - R, class: 'cross', visibility: hide }),
+      yb: svg('rect', { x: W - R + 2, width: R - 3, height: 16, rx: 2, class: 'cross-box', visibility: hide }), yt: svg('text', { x: W - R + 7, class: 'cross-text', visibility: hide }),
+      xb: svg('rect', { y: H - B + 3, width: 46, height: 16, rx: 2, class: 'cross-box', visibility: hide }), xt: svg('text', { y: H - B + 15, 'text-anchor': 'middle', class: 'cross-text', visibility: hide }),
+      dot: svg('circle', { r: 3.5, class: 'cross-dot', visibility: hide }) };
+    root.append(...Object.values(parts));
+    const at = (node, attrs) => { for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); node.setAttribute('visibility', 'visible'); };
+    return {
+      show(x, y, yText, xText, dotY = null) {
+        const yy = Math.max(T, Math.min(H - B, y)), xx = Math.max(L + 23, Math.min(W - R - 23, x));
+        at(parts.v, { x1: x, x2: x }); at(parts.h, { y1: yy, y2: yy }); at(parts.yb, { y: yy - 8 }); at(parts.yt, { y: yy + 4 }); parts.yt.textContent = yText;
+        at(parts.xb, { x: xx - 23 }); at(parts.xt, { x: xx }); parts.xt.textContent = xText;
+        if (dotY === null) parts.dot.setAttribute('visibility', hide); else at(parts.dot, { cx: x, cy: dotY });
+      },
+      hide() { Object.values(parts).forEach((p) => p.setAttribute('visibility', hide)); },
+    };
+  }
+  // 마우스·손가락 위치를 그림 좌표로. 벗어나면 null.
+  function trackPointer(root, { W, H, L, R, T, B }, fn) {
+    const hit = svg('rect', { x: L, y: 0, width: W - L - R, height: H, class: 'hit' });
+    const move = (ev) => { const box = root.getBoundingClientRect(), k = W / box.width; fn((ev.clientX - box.left) * k, (ev.clientY - box.top) * k); };
+    hit.addEventListener('pointerdown', move); hit.addEventListener('pointermove', move); hit.addEventListener('pointerleave', () => fn(null, null));
+    root.append(hit);
+  }
+
   // 일봉 캔들 + 거래량 + PC가 보낸 매매선. bars = [[날짜, 시, 고, 저, 종, 거래량], ...]
-  function candleChart(host, bars, { market = 'KR', avg = null, height = 260, label = '',
-    ma100 = [], hi60 = [], levels = [], since = null, markers = [] } = {}) {
+  function candleChart(host, bars, { market = 'KR', avg = null, height = 360, label = '',
+    ma100 = [], hi60 = [], levels = [], since = null, markers = [], count = 0 } = {}) {
     host.replaceChildren();
     const view = chartWindow(bars, market === 'KR' ? ma100 : [], market === 'KR' ? hi60 : [], window.innerWidth < 720);
+    if (count > 0 && view.rows.length > count) for (const k of Object.keys(view)) view[k] = view[k].slice(-count);     // [12-23] 보는 기간
     const rows = view.rows;
     if (rows.length < 5) { host.append(empty('일봉이 아직 쌓이지 않았습니다. 채점이 한 번 돌면 보입니다.')); return; }
     // 좁은 화면에서는 봉이 너무 얇아져 최근 것만 보여 줍니다(이동평균은 잘린 구간부터 계산).
-    const W = chartWidth(host), H = height, L = 8, R = 56, T = 8, GAP = 8;
-    const volH = Math.round((H - T - 18) * 0.22);
-    const priceH = H - T - 18 - volH - GAP;
+    const W = chartWidth(host), H = height, L = 6, R = 60, T = 10, GAP = 16, B = 22;
+    const volH = Math.round((H - T - B) * 0.2);
+    const priceH = H - T - B - volH - GAP;
     const highs = rows.map((b) => b[2]).filter(isNum);
     const lows = rows.map((b) => b[3]).filter(isNum);
     // 눈금은 보기 좋은 값으로 만들되 위아래를 눈금까지 늘리지 않습니다.
@@ -491,18 +568,18 @@
     const maxVol = Math.max(...rows.map((b) => (isNum(b[5]) ? b[5] : 0)), 1);
     const span = W - L - R;
     const step = span / rows.length;
-    const bodyW = Math.max(1, Math.min(9, step * 0.68));
+    const bodyW = oddWidth(Math.min(13, step * 0.8));
     const cx = (i) => L + step * (i + 0.5);
     const py = (v) => T + ((max - v) * priceH) / (max - min || 1);
     const vy = (v) => T + priceH + GAP + volH - (v / maxVol) * volH;
     const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': label || '일봉 차트' });
     const lastClose = rows[rows.length - 1][4];
     const axisText = (v) => (market === 'US' ? fmtNum(v, 2) : fmtNum(v, 0));
-    for (const t of ticks) {
-      root.append(svg('line', { x1: L, x2: W - R, y1: py(t), y2: py(t), class: 'grid-line' }));
-      // 현재가 표시와 겹치는 눈금 글씨는 생략합니다.
-      if (Math.abs(py(t) - py(lastClose)) > 11) root.append(svg('text', { x: W - R + 6, y: py(t) + 4 }, axisText(t)));
-    }
+    const box = { W, H, L, R, T, B };
+    plotGrid(root, box, ticks.map((t) => ({ y: py(t), text: axisText(t) })), dateTicks(rows.map((b) => String(b[0])), span).map((t) => ({ x: cx(t.i), text: t.text })), py(lastClose));
+    // 거래량 칸: 나누는 선 · 이름 · 가장 큰 값
+    const volTop = T + priceH + GAP / 2;
+    root.append(svg('line', { x1: L, x2: W, y1: volTop, y2: volTop, class: 'axis-line edge' }), svg('text', { x: L + 2, y: volTop + 12 }, '거래량'), svg('text', { x: W - R + 7, y: volTop + 12 }, fmtVol(maxVol)));
     for (const klass of ['ma5', 'ma20', 'ma60']) {
       const pts = [];
       (view[klass] || []).forEach((v, i) => { if (isNum(v)) pts.push(`${cx(i).toFixed(1)},${py(v).toFixed(1)}`); });
@@ -542,42 +619,50 @@
       const [, o, h, l, c, v] = b;
       const up = isNum(o) ? c >= o : true;
       const klass = up ? 'candle-up' : 'candle-down';
-      if (isNum(h) && isNum(l)) root.append(svg('line', { x1: cx(i), x2: cx(i), y1: py(h), y2: py(l), class: `wick ${klass}` }));
-      const top = isNum(o) ? py(Math.max(o, c)) : py(c);
-      const bottom = isNum(o) ? py(Math.min(o, c)) : py(c);
-      root.append(svg('rect', { x: cx(i) - bodyW / 2, y: top, width: bodyW, height: Math.max(1, bottom - top), class: klass }));
-      if (isNum(v)) root.append(svg('rect', { x: cx(i) - bodyW / 2, y: vy(v), width: bodyW, height: Math.max(1, T + priceH + GAP + volH - vy(v)), class: klass, opacity: .5 }));
+      const mid = hair(cx(i)), left = mid - bodyW / 2;
+      if (isNum(h) && isNum(l)) root.append(svg('line', { x1: mid, x2: mid, y1: snap(py(h)), y2: snap(py(l)), class: `wick ${klass}` }));
+      const top = snap(isNum(o) ? py(Math.max(o, c)) : py(c));
+      const bottom = snap(isNum(o) ? py(Math.min(o, c)) : py(c));
+      root.append(svg('rect', { x: left, y: top, width: bodyW, height: Math.max(1, bottom - top), class: klass }));
+      if (isNum(v)) root.append(svg('rect', { x: left, y: snap(vy(v)), width: bodyW, height: Math.max(1, snap(T + priceH + GAP + volH) - snap(vy(v))), class: `${klass} vol` }));
     });
+    // 보이는 구간의 최고·최저(가격 · 날짜)
+    const hiAt = rows.reduce((a, b, i) => (isNum(b[2]) && b[2] > rows[a][2] ? i : a), 0), loAt = rows.reduce((a, b, i) => (isNum(b[3]) && b[3] < rows[a][3] ? i : a), 0);
+    for (const [i, v, name, dy] of [[hiAt, rows[hiAt][2], '최고', -5], [loAt, rows[loAt][3], '최저', 13]]) {
+      if (!isNum(v)) continue;
+      const right = cx(i) > L + span * 0.6;
+      root.append(svg('text', { x: cx(i) + (right ? 4 : -4), y: Math.max(T + 9, py(v) + dy), 'text-anchor': right ? 'end' : 'start', class: 'hilo' }, `${name} ${axisText(v)} (${String(rows[i][0]).slice(5)})`));
+    }
     if (isNum(avg) && avg >= min && avg <= max) {
       root.append(svg('line', { x1: L, x2: W - R, y1: py(avg), y2: py(avg), class: 'avg-line' }));
       root.append(svg('text', { x: L + 2, y: py(avg) - 6, class: 'avg-tag' }, `평단 ${fmtPrice(avg, market)}`));
     }
     const lastRow = rows[rows.length - 1];
     const upDay = rows.length > 1 && lastRow[4] >= rows[rows.length - 2][4];
-    root.append(svg('rect', { x: W - R + 2, y: py(lastClose) - 8, width: R - 4, height: 16, rx: 3,
-                              fill: upDay ? css('--up') : css('--down') }));
-    root.append(svg('text', { x: W - R + 6, y: py(lastClose) + 4, class: 'last-tag', fill: '#fff' }, axisText(lastClose)));
-    [0, rows.length - 1].forEach((i, n) => root.append(svg('text', { x: cx(i), y: H - 4, 'text-anchor': n === 0 ? 'start' : 'end' }, String(rows[i][0]).slice(2))));
-    const cross = svg('line', { x1: 0, x2: 0, y1: T, y2: T + priceH + GAP + volH, class: 'cross', visibility: 'hidden' });
-    const hit = svg('rect', { x: L, y: 0, width: span, height: H, class: 'hit' });
+    root.append(svg('line', { x1: L, x2: W - R, y1: py(lastClose), y2: py(lastClose), class: `last-line ${upDay ? 'up' : 'down'}` }));
+    axisTag(root, box, py(lastClose), axisText(lastClose), upDay ? 'up' : 'down');
     // SVG draws in append order: keep labels above candles, without intercepting chart/marker taps.
-    root.append(stopLabels, cross, hit);
-    const move = (ev) => {
-      const box = root.getBoundingClientRect();
-      const px = ((ev.clientX - box.left) * W) / box.width;
-      const i = Math.max(0, Math.min(rows.length - 1, Math.floor((px - L) / step)));
-      const [day, o, h, l, c, v] = rows[i];
-      cross.setAttribute('x1', cx(i)); cross.setAttribute('x2', cx(i)); cross.setAttribute('visibility', 'visible');
-      const prev = i > 0 ? rows[i - 1][4] : null;
-      const chg = isNum(prev) && prev > 0 ? (c / prev - 1) * 100 : null;
-      showTip(ev, `${fmtPrice(c, market)} ${chg === null ? '' : fmtPct(chg, 2)}`,
-        `${day} · 시 ${fmtPrice(o, market)} 고 ${fmtPrice(h, market)} 저 ${fmtPrice(l, market)}${isNum(v) ? ` · 거래량 ${fmtNum(v, 0)}` : ''}`
-        + (isNum(view.ma100[i]) && view.ma100[i] > 0 ? ` · 100일선 ${fmtPrice(view.ma100[i], market)}원 (종가가 ${fmtPct(Math.abs((c / view.ma100[i] - 1) * 100), 1)} ${c >= view.ma100[i] ? '위' : '아래'})` : '')
-        + (isNum(view.hi60[i]) ? ` · 신고가 기준 ${fmtPrice(view.hi60[i], market)}원` : ''));
+    root.append(stopLabels);
+    const cross = crossHair(root, box);
+    const read = el('div', { class: 'readout' });
+    // 위쪽 값 줄: 고른 날(기본은 마지막 날)의 시·고·저·종 · 등락 · 거래량 · 이동평균
+    const say = (i) => {
+      const [day, o, h, l, c, v] = rows[i], prev = i > 0 ? rows[i - 1][4] : null;
+      const chg = isNum(prev) && prev > 0 ? (c / prev - 1) * 100 : null, tone = isNum(chg) && chg < 0 ? 'down' : 'up';
+      const kv = (k, t) => el('span', {}, el('i', { text: k }), ` ${t}`);
+      const avgOf = (k, name, values) => (isNum(values[i]) && values[i] > 0 ? el('span', { class: `m ${k}` }, `${name} ${axisText(values[i])}`) : null);
+      read.replaceChildren();
+      put(read, el('b', { text: String(day).slice(2) }), kv('시', axisText(o)), kv('고', axisText(h)), kv('저', axisText(l)), kv('종', axisText(c)),
+        chg === null ? null : el('span', { class: tone, text: fmtPct(chg, 2) }), isNum(v) ? kv('거래량', fmtVol(v)) : null,
+        avgOf('k5', '5일', view.ma5), avgOf('k20', '20일', view.ma20), avgOf('k60', '60일', view.ma60), avgOf('k100', '100일', view.ma100));
     };
-    hit.addEventListener('pointermove', move);
-    hit.addEventListener('pointerdown', move);
-    hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+    say(rows.length - 1);
+    trackPointer(root, box, (px, yy) => {
+      if (px === null) { cross.hide(); say(rows.length - 1); return; }
+      const i = Math.max(0, Math.min(rows.length - 1, Math.floor((px - L) / step)));
+      const inPrice = yy <= T + priceH, value = inPrice ? max - ((yy - T) * (max - min)) / priceH : Math.max(0, ((T + priceH + GAP + volH - yy) / volH) * maxVol);
+      cross.show(cx(i), yy, inPrice ? axisText(value) : fmtVol(value), String(rows[i][0]).slice(5)); say(i);
+    });
     const markerStacks = new Map();
     for (const marker of market === 'KR' ? (markers || []) : []) {
       const i = rows.findIndex((b) => b[0] === marker.date);
@@ -604,14 +689,14 @@
       });
       root.append(group);
     }
-    host.append(root);
+    host.append(root, read);
     put(host, ...levelTags);
     const swatch = (color, text) => el('span', {}, el('i', { class: 'line', style: `background:${color}` }), ' ', text);
     host.append(el('div', { class: 'legend' },
-      swatch('#e8a33d', '5일선'), swatch(css('--accent'), '20일선'), swatch('#8a6fd6', '60일선'),
+      swatch(css('--ma5'), '5일선'), swatch(css('--ma20'), '20일선'), swatch(css('--ma60'), '60일선'),
       view.ma100.some(isNum) ? swatch(css('--ma100'), '100일선') : null,
       view.hi60.some(isNum) ? swatch(css('--hi60'), '60일 신고가 기준') : null,
-      stopLevels.length ? swatch(css('--down'), '손절선') : null,
+      stopLevels.length ? swatch(css('--warning'), '손절선') : null,
       market === 'KR' && (markers || []).some((m) => rows.some((b) => b[0] === m.date)) ? el('span', {},
         el('span', { class: 'marker-buy', text: '▲ 매수' }), ' ', el('span', { class: 'marker-sell', text: '▼ 매도' })) : null,
       el('span', { class: 'muted', text: `${rows.length}봉 · ${rows[0][0]} ~ ${lastRow[0]}` })));
@@ -681,63 +766,48 @@
     const cutoff = compareCutoff(data[data.length - 1].date, period);
     return data.filter((p) => p.date >= cutoff);
   }
-  function compareChart(host, points, flags, drawdown = false, idx = '코스피') {
+  function compareChart(host, points, flags, drawdown = false, idx = '코스피', height = 230) {
     host.replaceChildren();
     if (points.length < 2) { host.append(empty('그래프를 그릴 자료가 아직 부족합니다')); return; }
-    const W = chartWidth(host), H = drawdown ? 90 : 200, L = 40, R = drawdown ? 12 : 49, T = 15, B = 23;
+    // [12-23 전문 차트] 첫날 = 0% 로 보고 오른쪽 축에 수익률(%)을 씁니다. 두 선 사이는 앞선 쪽 색으로 옅게 칠합니다.
+    const W = chartWidth(host), H = drawdown ? 130 : height, L = 6, R = 58, T = 10, B = 22, zero = drawdown ? 0 : 100;
     const values = points.flatMap((p) => [p.bot, p.kospi]);
-    const ticks = niceTicks(Math.min(...values, drawdown ? 0 : 100), Math.max(...values, drawdown ? 0 : 100), drawdown ? 2 : 4);
-    const min = ticks[0], max = ticks[ticks.length - 1];
-    const x = (i) => L + i * (W - L - R) / (points.length - 1);
-    const y = (v) => T + (max - v) * (H - T - B) / (max - min || 1);
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': drawdown ? '그 해 안 최고 대비 하락' : `봇 vs ${idx} · 첫 기록 100` });
-    for (const tick of ticks) {
-      root.append(svg('line', { x1: L, x2: W - R, y1: y(tick), y2: y(tick), class: tick === (drawdown ? 0 : 100) ? 'axis-line' : 'grid-line' }));
-      root.append(svg('text', { x: L - 5, y: y(tick) + 4, 'text-anchor': 'end' }, drawdown ? fmtPct(tick, 0) : fmtNum(tick, 0)));
-    }
+    const ticks = niceTicks(Math.min(...values, zero), Math.max(...values, zero), drawdown ? 3 : 4);
+    const min = ticks[0], max = ticks[ticks.length - 1], last = points.length - 1, end = points[last];
+    const x = (i) => L + i * (W - L - R) / last, y = (v) => T + (max - v) * (H - T - B) / (max - min || 1);
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': drawdown ? '그 해 안 최고 대비 하락' : `봇 vs ${idx} · 첫날 0%` });
+    const box = { W, H, L, R, T, B }, pct = (v, d = 0) => fmtPct(v - zero, d);
+    let tb = y(end.bot), tk = y(end.kospi);
+    if (Math.abs(tb - tk) < 17) { const mid = (tb + tk) / 2, up = tb <= tk ? -8.5 : 8.5; tb = mid + up; tk = mid - up; }
+    plotGrid(root, box, ticks.map((t) => ({ y: y(t), text: pct(t), base: t === zero })), dateTicks(points.map((p) => p.date), W - L - R).map((t) => ({ x: x(t.i), text: t.text })), tb, tk);
+    const line = (key) => points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join('');
+    const back = (key) => points.map((p, i) => `L${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).reverse().join('');
+    const id = chartId();
     if (drawdown) {
-      const width = Math.max(1, Math.min(12, (W - L - R) / points.length * .7));
-      points.forEach((p, i) => root.append(svg('rect', { x: x(i) - width / 2, y: y(0), width,
-        height: Math.max(0, y(p.bot) - y(0)), class: 'bar-down' })));
+      root.append(fadeFill(id, 'dd', true), svg('path', { d: `${line('bot')}L${x(last)},${y(0)}L${L},${y(0)}Z`, fill: `url(#${id})` }));
+    } else {
+      // 봇이 앞선 구간 = 초록 · 뒤진 구간 = 회색 (지수 선 위/아래로 잘라 칠함)
+      const defs = svg('defs');
+      for (const [name, edge] of [['a', 0], ['b', H]]) { const clip = svg('clipPath', { id: `${id}${name}` }); clip.append(svg('path', { d: `${line('kospi')}L${x(last)},${edge}L${L},${edge}Z` })); defs.append(clip); }
+      root.append(defs, svg('path', { d: `${line('bot')}${back('kospi')}Z`, class: 'band ahead', 'clip-path': `url(#${id}a)` }), svg('path', { d: `${line('bot')}${back('kospi')}Z`, class: 'band behind', 'clip-path': `url(#${id}b)` }));
     }
-    for (const key of drawdown ? ['kospi'] : ['bot', 'kospi']) {
-      const path = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join('');
-      root.append(svg('path', { d: path, class: key === 'bot' ? 'series' : 'index-series' }));
-      if (!drawdown) {
-        const last = points[points.length - 1], difference = Math.abs(y(last.bot) - y(last.kospi));
-        const shift = difference < 13 ? (key === 'bot' ? -7 : 7) : 0;
-        root.append(svg('text', { x: W - R + 4, y: Math.max(T, Math.min(H - B, y(last[key]) + shift)) + 4,
-          class: key === 'bot' ? 'bot-value' : 'index-value' }, fmtNum(last[key], 1)));
-      }
-    }
-    if (!drawdown) points.forEach((p, i) => {
-      if (!flags[p.date]) return;
-      const show = (ev) => showTip(ev, p.date, flags[p.date]);
-      const group = svg('g', { class: 'flow-flag', role: 'button', 'aria-label': `${p.date} ${flags[p.date]}` });
-      group.append(svg('text', { x: x(i), y: Math.max(12, y(p.bot) - 9), 'text-anchor': 'middle' }, '!'),
-        svg('rect', { x: x(i) - 9, y: Math.max(0, y(p.bot) - 22), width: 18, height: 22, class: 'hit' }));
-      group.addEventListener('pointerdown', show); group.addEventListener('pointermove', show); group.addEventListener('pointerleave', hideTip);
-      root.append(group);
-    });
-    [0, points.length - 1].forEach((i, n) => root.append(svg('text', { x: x(i), y: H - 5, 'text-anchor': n === 0 ? 'start' : 'end' }, points[i].date.slice(5))));
-    const cross = svg('line', { x1: 0, x2: 0, y1: T, y2: H - B, class: 'cross', visibility: 'hidden' });
-    const hit = svg('rect', { x: L, y: 0, width: W - L - R, height: H, class: 'hit' });
-    const move = (ev) => {
-      const box = root.getBoundingClientRect(), px = (ev.clientX - box.left) * W / box.width;
-      const i = Math.max(0, Math.min(points.length - 1, Math.round((px - L) * (points.length - 1) / (W - L - R)))), p = points[i];
-      cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
-      if (drawdown) {
-        showTip(ev, p.date, `그 해 안 최고 대비 · 봇 ${fmtPct(Math.abs(p.bot), 1)} 하락 · ${idx} ${fmtPct(Math.abs(p.kospi), 1)} 하락`);
-      } else {
-        showTip(ev, `${p.date.slice(5)} · 봇 ${fmtNum(p.bot, 1)} (${fmtPct(p.bot - 100, 1)})`,
-          `${idx} ${fmtNum(p.kospi, 1)} (${fmtPct(p.kospi - 100, 1)}) · 봇이 ${gapText(p.bot - p.kospi, `${idx} 기준`)}`
-          + (flags[p.date] ? ` · ${flags[p.date]}` : ''));
-      }
+    root.append(svg('path', { d: line('kospi'), class: 'index-series' }), svg('path', { d: line('bot'), class: drawdown ? 'dd-line' : 'series' }));
+    points.forEach((p, i) => { if (flags[p.date]) root.append(svg('path', { d: `M${x(i).toFixed(1)},${H - B - 7}l4,7h-8Z`, class: 'flow-flag' })); });     // 예산 변경·입출금 날은 아래 축에 작은 세모
+    axisTag(root, box, tk, pct(end.kospi, 1), 'index'); axisTag(root, box, tb, pct(end.bot, 1), drawdown ? 'down' : 'main');
+    const cross = crossHair(root, box), read = el('div', { class: 'readout' });
+    const say = (i) => {
+      const p = points[i];
+      read.replaceChildren();
+      put(read, el('b', { text: p.date.slice(2) }), el('span', { class: `m ${drawdown ? 'kd' : 'kbot'}`, text: `봇 ${pct(p.bot, 1)}` }), el('span', { class: 'm kidx', text: `${idx} ${pct(p.kospi, 1)}` }),
+        drawdown ? null : el('span', { text: `봇이 ${gapText(p.bot - p.kospi, '')}` }), flags[p.date] ? el('span', { class: 'flag-text', text: `▲ ${flags[p.date]}` }) : null);
     };
-    root.append(cross, hit);
-    hit.addEventListener('pointerdown', move); hit.addEventListener('pointermove', move);
-    hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
-    host.append(root);
+    say(last);
+    trackPointer(root, box, (px, py) => {
+      if (px === null) { cross.hide(); say(last); return; }
+      const i = Math.max(0, Math.min(last, Math.round((px - L) * last / (W - L - R))));
+      cross.show(x(i), py, pct(max - (py - T) * (max - min) / (H - T - B), 1), points[i].date.slice(5), y(points[i].bot)); say(i);
+    });
+    host.append(root, read);
     if (drawdown) {
       const worst = points.reduce((a, p) => p.bot < a.bot ? p : a);
       const indexWorst = points.reduce((a, p) => p.kospi < a.kospi ? p : a);
@@ -779,7 +849,7 @@
       put(body, periods, el('div', { class: 'compare-summary', text: `${visible[0].date.slice(5)} 이후 · 봇 ${fmtPct(last.bot - 100, 1)} · ${o.idx} ${fmtPct(last.kospi - 100, 1)} · 봇이 ${gapText(last.bot - last.kospi, `${o.idx} 기준`)}` }),
         o.note ? el('div', { class: 'chart-note', text: o.note }) : null,
         host, el('div', { class: 'legend compare-legend' }, el('span', { class: 'bot-value', text: '━ 봇' }), el('span', { class: 'index-value', text: `━ ${o.idx}` }),
-          el('span', { class: 'muted', text: '기간 첫 기록 = 100' })),
+          el('span', { class: 'muted', text: '기간 첫 기록 = 0%' }), Object.keys(flags).length ? el('span', { class: 'muted', text: '▲ 예산 변경·입출금 날' }) : null),
         el('div', { class: 'chart-note', text: '그 해 안 최고 대비 하락 · 해가 바뀌면 최고값을 새로 계산' }), ddHost,
         el('div', { class: 'yearly-compare' }, dense([
           { label: '연도', lead: true, cell: (r) => r.year },
@@ -825,36 +895,91 @@
   }
   const chip = (text, kind = '') => (text ? el('span', { class: `chip ${kind}`, text }) : null);
 
+  // [12-23] 작은 흐름선: 이미 발행되는 일봉(d.bars)의 종가 60개. 색은 60일 동안 오른 것(빨강) · 내린 것(파랑). 점선 = 매도선.
+  const closesOf = (d, id, n = 60) => ((((d.bars || {})[id] || {}).bars) || []).slice(-n).map((r) => r[4]).filter(isNum);
+  function spark(values, { w = 92, h = 20, level = null } = {}) {
+    if (!values || values.length < 5) return null;
+    const show = isNum(level) && level > 0;
+    let min = Math.min(...values), max = Math.max(...values);
+    if (show && level < min && level > min * 0.7) min = level;
+    const x = (i) => 1 + (i * (w - 6)) / (values.length - 1), y = (v) => 2 + ((max - v) * (h - 4)) / (max - min || 1);
+    const rate = (values[values.length - 1] / values[0] - 1) * 100, tone = rate >= 0 ? 'up' : 'down';
+    const root = svg('svg', { viewBox: `0 0 ${w} ${h}`, width: w, height: h, class: `spark ${tone}`, role: 'img', 'aria-label': `최근 ${values.length}거래일 ${fmtPct(rate, 1)}` });
+    if (show && level >= min && level <= max) root.append(svg('line', { x1: 0, x2: w - 4, y1: y(level), y2: y(level), class: 'spark-stop' }));
+    root.append(svg('path', { d: values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('') }),
+      svg('circle', { cx: x(values.length - 1), cy: y(values[values.length - 1]), r: 2 }));
+    return root;
+  }
+  // [12-23] 이름 자리에 종목코드만 온 줄(못 산 종목 등)은 같은 자료 안의 이름으로 바꿔 보여 줍니다(발행 자료는 그대로).
+  function fillNames(d) {
+    const names = new Map();
+    const learn = (symbol, name) => { if (symbol && name && name !== symbol && !names.has(symbol)) names.set(symbol, name); };
+    for (const [id, b] of Object.entries(d.bars || {})) learn(id.split(':')[1], (b || {}).name);
+    const h1 = d.kr_h1 || {}, kr = (d.rank_now || {}).kr || {};
+    const lists = [h1.top, h1.buy, h1.sell, h1.left, kr.rows, kr.held, (d.kr || {}).holdings].filter(Array.isArray);
+    const more = ((d.paper || {}).accounts || []).map((x) => x.holdings).concat([(((d.performance || {}).KR) || {}).trades]).filter(Array.isArray);   // 이미 판 종목 이름
+    for (const rows of lists.concat(more)) for (const r of rows) if (r && typeof r === 'object') learn(r.symbol, r.name);
+    const t = d.today || {};
+    for (const rows of lists.concat([t.urgent, t.waiting, t.skipped].filter(Array.isArray))) {
+      for (const r of rows) if (r && typeof r === 'object' && r.symbol && (!r.name || r.name === r.symbol) && names.has(r.symbol)) r.name = names.get(r.symbol);
+    }
+    return d;
+  }
+  // [12-23] 여러 계좌를 한 그래프로: 모두 있는 첫날 = 100. 색은 계좌마다 고정(순서가 바뀌어도 그대로).
+  function multiChart(host, series, { height = 210 } = {}) {
+    host.replaceChildren();
+    const days = [...new Set(series.flatMap((s) => s.points.map((p) => p[0])))].sort();
+    const from = series.map((s) => s.points[0][0]).sort().pop();
+    const axis = days.filter((x) => x >= from);
+    if (axis.length < 2) { host.append(empty('그래프를 그릴 자료가 아직 부족합니다')); return; }
+    const lines = series.map((s) => {
+      const at = new Map(s.points); let last = null;
+      const raw = axis.map((x) => { if (isNum(at.get(x))) last = at.get(x); return last; });
+      const base = isNum(s.seed) && s.seed > 0 ? s.seed : raw.find(isNum);   // 시작 자본 기준이라 표의 수익률과 끝값이 같습니다
+      return { ...s, v: raw.map((q) => (isNum(q) ? (q / base) * 100 : null)) };
+    });
+    const W = chartWidth(host), H = height, L = 6, R = 58, T = 10, B = 22, last = axis.length - 1, box = { W, H, L, R, T, B };
+    const all = lines.flatMap((s) => s.v).filter(isNum);
+    const ticks = niceTicks(Math.min(...all, 100), Math.max(...all, 100)), min = ticks[0], max = ticks[ticks.length - 1];
+    const x = (i) => L + (i * (W - L - R)) / last, y = (v) => T + ((max - v) * (H - T - B)) / (max - min || 1);
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '가상 계좌 비교 · 시작 자본 대비' });
+    const ends = lines.map((s) => ({ s, y: y(s.v[last]) })).sort((a, b) => a.y - b.y);
+    ends.forEach((e, i) => { if (i && e.y < ends[i - 1].y + 17) e.y = ends[i - 1].y + 17; });
+    const over = ends.length ? ends[ends.length - 1].y - (H - B - 4) : 0;
+    if (over > 0) ends.forEach((e) => { e.y -= over; });
+    plotGrid(root, box, ticks.map((t) => ({ y: y(t), text: fmtPct(t - 100, 0), base: t === 100 })), dateTicks(axis, W - L - R).map((t) => ({ x: x(t.i), text: t.text })), ...ends.map((e) => e.y));
+    lines.forEach((s) => root.append(svg('path', { d: s.v.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(''), class: `multi s${s.slot}` })));
+    ends.forEach((e) => axisTag(root, box, e.y, fmtPct(e.s.v[last] - 100, 1), `s${e.s.slot}`));
+    const cross = crossHair(root, box), read = el('div', { class: 'readout' });
+    const say = (i) => { read.replaceChildren(); put(read, el('b', { text: axis[i].slice(2) }), lines.map((s) => el('span', { class: `m s${s.slot}`, text: `${s.name} ${fmtPct(s.v[i] - 100, 1)}` }))); };
+    say(last);
+    trackPointer(root, box, (px, py) => {
+      if (px === null) { cross.hide(); say(last); return; }
+      const i = Math.max(0, Math.min(last, Math.round(((px - L) * last) / (W - L - R))));
+      cross.show(x(i), py, fmtPct(max - ((py - T) * (max - min)) / (H - T - B) - 100, 1), axis[i].slice(5)); say(i);
+    });
+    host.append(root, read);
+    put(host, el('div', { class: 'legend' }, lines.map((s) => el('span', {}, el('i', { class: `line s${s.slot}` }), ` ${s.name}`)), el('span', { class: 'muted', text: '시작 자본 = 0%' })));
+  }
+
+  // [12-23] 규칙별 손익: 이름 줄과 막대 줄을 나눠 글자가 막대·숫자와 겹치지 않게 하고, 막대는 모두 왼쪽에서 시작합니다(이익 빨강 · 손실 파랑).
   function hBars(host, rows, currency) {
     host.replaceChildren();
     const data = rows.filter((r) => isNum(r.value));
     if (!data.length) { host.append(empty('확인된 손익이 있는 매도가 없습니다')); return; }
-    const W = chartWidth(host), rowH = 46, T = 4;
-    const labelW = Math.min(150, Math.max(104, W * 0.3));
+    const W = chartWidth(host), rowH = 42, T = 4, tail = 84;
     const H = T + data.length * rowH;
-    const lo = Math.min(0, ...data.map((r) => r.value));
-    const hi = Math.max(0, ...data.map((r) => r.value));
-    const padL = labelW + 8, padR = 70, padNeg = lo < 0 ? 70 : 0;
-    const x = (v) => padL + padNeg + ((v - lo) * (W - padL - padR - padNeg)) / (hi - lo || 1);
+    const top = Math.max(...data.map((r) => Math.abs(r.value)), 1);
     const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '규칙별 손익' });
-    root.append(svg('line', { x1: x(0), x2: x(0), y1: 0, y2: H, class: 'axis-line' }));
     data.forEach((r, i) => {
-      const cy = T + i * rowH + rowH / 2;
-      root.append(svg('text', { x: 0, y: cy - 3, class: 'label-ink' }, r.name.length > 12 ? r.name.slice(0, 11) + '…' : r.name));
-      root.append(svg('text', { x: 0, y: cy + 13 }, r.sub));
-      const x0 = x(0), x1 = x(r.value);
-      const w = Math.max(2, Math.abs(x1 - x0));
-      const left = Math.min(x0, x1);
-      const bh = 16, r4 = Math.min(4, w / 2);
-      // 0 기준선 쪽은 각지게, 끝은 둥글게
-      const pathD = r.value >= 0
-        ? `M${left},${cy - bh / 2}h${w - r4}a${r4},${r4} 0 0 1 ${r4},${r4}v${bh - 2 * r4}a${r4},${r4} 0 0 1 -${r4},${r4}h-${w - r4}z`
-        : `M${left + w},${cy - bh / 2}h-${w - r4}a${r4},${r4} 0 0 0 -${r4},${r4}v${bh - 2 * r4}a${r4},${r4} 0 0 0 ${r4},${r4}h${w - r4}z`;
-      root.append(svg('path', { d: pathD, class: r.value >= 0 ? 'bar-up' : 'bar-down' }));
-      const tx = r.value >= 0 ? left + w + 6 : left - 6;
+      const y0 = T + i * rowH, w = Math.max(2, (Math.abs(r.value) / top) * (W - tail)), bh = 12, r4 = Math.min(4, w / 2);
+      const line = svg('text', { x: 0, y: y0 + 13 });
+      line.append(svg('tspan', { class: 'label-ink' }, r.name.length > 14 ? r.name.slice(0, 13) + '…' : r.name), svg('tspan', { dx: 8 }, r.sub));
+      root.append(line);
+      root.append(svg('path', { d: `M0,${y0 + 20}h${w - r4}a${r4},${r4} 0 0 1 ${r4},${r4}v${bh - 2 * r4}a${r4},${r4} 0 0 1 -${r4},${r4}h-${w - r4}z`, class: r.value >= 0 ? 'bar-up' : 'bar-down' }));
       const full = currency === 'USD' ? fmtUsd(r.value) : fmtNum(r.value, 0);
-      root.append(svg('text', { x: tx, y: cy + 4, 'text-anchor': r.value >= 0 ? 'start' : 'end', class: 'value-ink' }, full.length <= 9 ? full : fmtCompact(r.value, currency)));
-      const hit = svg('rect', { x: 0, y: cy - rowH / 2, width: W, height: rowH, class: 'hit' });
+      root.append(svg('text', { x: w + 7, y: y0 + 30, class: 'value-ink' }, full.length <= 10 ? full : fmtCompact(r.value, currency)));
+      const hit = svg('rect', { x: 0, y: y0, width: W, height: rowH, class: 'hit' });
       hit.addEventListener('pointermove', (ev) => showTip(ev, fmtMoney(r.value, currency), `${r.name} · ${r.sub}`));
       hit.addEventListener('pointerleave', hideTip);
       root.append(hit);
@@ -1162,6 +1287,7 @@
     const rank = (r) => (r.checked === true ? 0 : r.checked === false ? 1 : 2);
     const on = (m.rows || []).filter((r) => r.checked);
     return card(`베어마켓 점검 · ${name}`, `체크 ${fmtNum(m.count)} / ${fmtNum(m.total)}${m.items > m.total ? ` · 자료 없음 ${fmtNum(m.items - m.total)}` : ''} · ${b.built_at ? String(b.built_at).slice(5, 16).replace('T', ' ') : NONE}`,
+      el('div', { class: 'bear-gauge', role: 'img', 'aria-label': `${fmtNum(m.total)}개 중 ${fmtNum(m.count)}개 기준 넘음` }, Array.from({ length: m.total || 0 }, (_, i) => el('i', { class: i < m.count ? 'on' : '' }))),
       on.length ? el('p', { class: 'muted', text: `기준 넘은 항목: ${on.map((r) => r.label.replace(/\s*\(.*\)$/, '')).join(', ')}` }) : null,
       el('div', { class: 'list bear-list' }, m.rows.slice().sort((a, b) => rank(a) - rank(b)).map(row)),
       el('p', { class: 'muted', text: '체크가 많을수록 하락장 신호가 겹친 상태입니다. 항목을 누르면 지금 값과 기준이 보입니다. 보여 주기만 하며 봇 매매와는 관계없습니다.' }));
@@ -1264,8 +1390,9 @@
     const rate = hold ? (market === 'US' && hold !== shin ? (isNum(hold.rate) ? hold.rate * 100 : null) : hold.pl_rate) : null;
     if (sub === 'chart') {
       const host = el('div', { class: 'chart' });
-      body.append(host);
-      queueMicrotask(() => candleChart(host, entry ? entry.bars : [], { market, avg: hold ? hold.avg : null, label: `${name} 일봉`,
+      put(body, el('div', { class: 'chips asset-controls', role: 'group', 'aria-label': '일봉 기간' }, [[22, '1개월'], [65, '3개월'], [0, '전체']].map(([n, text]) =>
+        el('button', { type: 'button', text, 'aria-pressed': String(S.candle === n), onClick: () => { S.candle = n; render(true); } }))), host);
+      queueMicrotask(() => candleChart(host, entry ? entry.bars : [], { market, count: S.candle, avg: hold ? hold.avg : null, label: `${name} 일봉`,
         ma100: entry ? entry.ma100 : [], hi60: entry ? entry.hi60 : [], markers: entry ? entry.markers : [],
         levels: hold && hold.source === 'core' ? hold.levels : [], since: hold ? hold.since : null }));
       if (market === 'KR' && hold && hold.source !== 'manual' && (hold.levels || []).length) {
@@ -1463,6 +1590,28 @@
         text: items.length ? `⚠ ${items.length}` : '확인 0' }));
     bar.hidden = false;
   }
+  // [12-23] 홈의 '봇 vs 지수' 작은 그래프(국내 · 미국). 값과 계산은 국내·미국 시트의 큰 그래프와 같습니다.
+  function trendCard(title, idx, points, tab) {
+    const data = comparePoints(points || []);
+    if (data.length < 2) return null;
+    const last = rebase(data).pop();
+    const host = el('div', { class: 'chart' });
+    queueMicrotask(() => compareChart(host, rebase(data), {}, false, idx, 190));
+    const kpi = (k, v, tone) => el('span', { class: 'kpi' }, el('span', { class: 'k', text: k }), el('b', { class: `num ${tone}`, text: v }));
+    return card(title, `${data[0].date.slice(5)}부터`,
+      el('div', { class: 'kpis' }, kpi('봇', fmtPct(last.bot - 100, 1), cls(last.bot - 100)), kpi(idx, fmtPct(last.kospi - 100, 1), cls(last.kospi - 100)), kpi('차이', gapText(last.bot - last.kospi, ''), ''),
+        el('button', { type: 'button', class: 'link', text: '자세히', onClick: () => { S.tab = tab; savePref('tab', tab); render(); $('#view').scrollTop = 0; } })), host);
+  }
+  function homeTrends(d) {
+    const us = ((d.us || {}).vs_index || []).map((p) => ({ ...p, kospi: p.index }));
+    const boxes = [trendCard('국내 봇 vs 코스피', '코스피', (d.kr || {}).vs_index, 'kr'), trendCard('미국 봇 vs S&P500', 'S&P500', us, 'us')].filter(Boolean);
+    return boxes.length > 1 ? el('div', { class: 'grid two' }, boxes) : boxes[0] || null;
+  }
+  // 전체 자산을 계좌별로 나눈 막대(글자 줄과 같은 순서)
+  function assetBar(parts, grand) {
+    return el('div', { class: 'asset-bar', role: 'img', 'aria-label': parts.map((p) => `${p.label} ${fmtPct((p.krw / grand) * 100, 0)}`).join(' · ') },
+      parts.map((p, i) => el('span', { class: `s${i + 1}`, style: `flex-grow:${Math.max(0.5, (p.krw / grand) * 100).toFixed(2)}` })));
+  }
   function renderHome(d) {
     const out = [];
     const kr = d.kr || {}, us = d.us || {};
@@ -1477,7 +1626,8 @@
     const { parts, grand } = assetTotals(d);
     const hero = card(isNum(grand) ? '전체 자산' : '총자산', isNum(grand) ? '토스 국내·미국 + 신한 주식(신한 예수금 제외)' : '국내 계좌 · 예수금 포함',
       el('div', { class: 'hero num', text: isNum(grand) ? fmtWon(grand) : sum ? fmtWon(sum.total) : NONE }),
-      isNum(grand) ? el('div', { class: 'asset-parts' }, parts.map((p) => el('span', { class: 'part' }, el('span', { class: 'k', text: p.label }), ' ', el('b', { class: 'num', text: p.text }),
+      isNum(grand) ? assetBar(parts, grand) : null,
+      isNum(grand) ? el('div', { class: 'asset-parts' }, parts.map((p, i) => el('span', { class: 'part' }, el('i', { class: `sw s${i + 1}` }), el('span', { class: 'k', text: p.label }), ' ', el('b', { class: 'num', text: p.text }),
         el('span', { class: 'muted', text: ` ${fmtPct((p.krw / grand) * 100, (p.krw / grand) * 100 < 1 ? 1 : 0)}` })))) : null,
       sum ? el('div', { class: 'hero-sub' },
         el('span', { class: cls(sum.pl), text: `${isNum(grand) ? '토스 국내 ' : ''}평가손익 ${fmtWon(sum.pl)} (${fmtPct(sum.pl_rate)})` }),
@@ -1490,6 +1640,10 @@
       (d.rules || {}).kr_h1 ? krMarketLine(d.kr_h1, (d.rank_now || {}).kr) : null,
       d.status && d.status.us_status ? el('div', { class: 'muted', style: 'font-size:13px;margin:4px 0 6px', text: `미국 상태: ${d.status.us_status}` }) : null);
     out.push(hero);
+    const trends = homeTrends(d);
+    if (trends) out.push(trends);
+    // [12-23] 넓은 화면은 히트맵을 펼친 채로(직접 접으면 접힌 대로) — 예전엔 왼쪽 아래가 비어 있었습니다.
+    if (S.width >= 1040 && !S.shut.has('home|map')) S.open.add('home|map');
     out.push(mapCard(d));                    // [10-16] 히트맵 시트를 홈으로 합침
     // 히트맵 칸을 누르면 일봉 상세를 옆(넓은 화면)·위(휴대폰)에 엽니다. 다른 탭과 같은 방식.
     const pm = S.pick ? S.pick.split(':')[0] : null;
@@ -1534,9 +1688,12 @@
     if (unmanaged) return el('span', { class: 'muted', text: '봇 미관리' });
     if (!exit || !isNum(exit.gap)) return NONE;
     const level = stopLevel(exit.gap);
-    return [el('span', { class: `gap ${level}`, text: fmtPct(exit.gap, 1), title: `${exit.label || '매도선'} ${fmtPrice(exit.price)}`,
-                         'aria-label': `${exit.label || '매도선'}까지 ${fmtPct(exit.gap, 1)}${level === 'hot' ? ' · 가까움' : level === 'near' ? ' · 주의' : ''}` }),
-      exit.label ? el('span', { class: 'gap-label', text: ` ${exit.label}` }) : null];
+    const near = Math.max(0, Math.min(1, 1 - Math.abs(exit.gap) / 20));      // 20% 넘게 남으면 빈 막대 · 닿으면 가득
+    const short = String(exit.label || '').replace(/\s*(이탈|손절)?\s*\(종가\)$/, '');
+    return [exit.label ? el('span', { class: 'gap-label', text: `${short} ` }) : null,
+      el('span', { class: `gap-bar ${level}`, 'aria-hidden': 'true' }, el('i', { style: `width:${(near * 100).toFixed(0)}%` })),
+      el('span', { class: `gap ${level}`, text: fmtPct(exit.gap, 1), title: `${exit.label || '매도선'} ${fmtPrice(exit.price)}`,
+                         'aria-label': `${exit.label || '매도선'}까지 ${fmtPct(exit.gap, 1)}${level === 'hot' ? ' · 가까움' : level === 'near' ? ' · 주의' : ''}` })];
   }
   function exitMeter(exit, market) {
     if (!exit) return null;
@@ -1578,17 +1735,26 @@
       return el('span', { title: `주간 점검 매도선: 상위 ${fmtNum(rk.keep_n)}위(${String(rk.day || '').slice(5)} 순위)` },
         `${fmtNum(r.rank)}위 `, room >= 0 ? el('span', { class: 'muted', text: `여유 ${fmtNum(room)}` }) : chip('매도선 밖', 'warn'));
     };
+    // [12-23] 휴대폰: 옆으로 밀어야 보이던 표 대신 한 종목 두 줄(이름 · 흐름 · 수익률 / 매도선까지 · 순위 · 손익). 넓은 화면은 표 그대로.
+    const phoneRows = el('div', { class: 'hold-rows m-only' }, holds.map((h) => el('button', { type: 'button', class: 'hold-row', 'aria-pressed': S.pick === `KR:${h.symbol}` ? 'true' : null, onClick: () => pick(h) },
+      el('span', { class: 'hr-name' }, el('b', { text: h.name || h.symbol }), h.half ? ' ½' : '', ...(mixed && h.source !== 'core' ? [' ', chip(KR_LABEL[h.source], h.source === 'watch' ? 'cash' : '')] : [])),
+      el('span', { class: 'hr-spark' }, spark(closesOf(d, `KR:${h.symbol}`), { w: 74, level: (h.exit || {}).price })),
+      el('span', { class: `hr-rate num ${cls(h.pl_rate)}`, text: fmtPct(h.pl_rate) }),
+      el('span', { class: 'hr-stop' }, h.source === 'park' ? el('span', { class: 'muted', text: '현금 파킹' }) : stopCell(h.source === 'manual' ? null : h.exit, h.source === 'manual'),
+        ...(heldRank.size && h.source === 'core' ? [' ', el('span', { class: 'hr-rank' }, rankCell(h))] : [])),
+      el('span', { class: `hr-pl num ${cls(h.pl)}`, text: fmtWon(h.pl) }))));
     out.push(card('보유 종목', `${holds.length}종목${mixed ? '' : holds.length ? ` · 전부 ${KR_LABEL[holds[0].source] || '봇'}` : ''} · 누르면 일봉`,
+      holds.length ? phoneRows : null,
       holds.length ? dense([
-        { label: '종목', lead: true, cell: (h) => [mixed ? chip(KR_LABEL[h.source], h.source === 'watch' ? 'cash' : h.source === 'core' ? 'idx' : '') : null, mixed ? ' ' : null,
-          el('span', { class: 'sym', text: h.name || h.symbol }), h.half ? ' ½' : ''] },
+        { label: '종목', lead: true, cell: (h) => [el('span', { class: 'sym', text: h.name || h.symbol }), h.half ? ' ½' : '', ...(mixed && h.source !== 'core' ? [' ', chip(KR_LABEL[h.source], h.source === 'watch' ? 'cash' : '')] : [])] },
+        { label: '60일', cell: (h) => spark(closesOf(d, `KR:${h.symbol}`), { w: 72, level: (h.exit || {}).price }) || el('span', { class: 'muted', text: NONE }) },
         { label: '매도선까지', right: true, cell: (h) => (h.source === 'park' ? el('span', { class: 'muted', text: '파킹' })
           : stopCell(h.source === 'manual' ? null : h.exit, h.source === 'manual')) },
         { label: '수익률', right: true, tone: (h) => cls(h.pl_rate), cell: (h) => fmtPct(h.pl_rate) },
         heldRank.size ? { label: '순위·매도선', right: true, cell: rankCell } : null,
         { label: '평가손익', right: true, tone: (h) => cls(h.pl), cell: (h) => fmtWon(h.pl) },
         // [12-02 사용자 요청] 등락률 = 종목 자체(기준가 대비) · 내 일간 = 토스 보유분 하루 손익률(오늘 더 산 주식은 산 값부터)
-        { label: '등락률', right: true, tone: (h) => cls(h.chg), cell: (h) => (isNum(h.chg) ? fmtPct(h.chg, 1) : NONE) },
+        !holds.some((h) => isNum(h.chg)) ? null : { label: '등락률', right: true, tone: (h) => cls(h.chg), cell: (h) => (isNum(h.chg) ? fmtPct(h.chg, 1) : NONE) },
         { label: '내 일간', right: true, tone: (h) => cls(h.day_rate), cell: (h) => fmtPct(h.day_rate, 1) },
         { label: '현재가', right: true, cell: (h) => fmtPrice(h.price) },
         { label: '평단', right: true, cell: (h) => fmtPrice(h.avg) },
@@ -1805,8 +1971,15 @@
     const pick = pickRow('US');
     const holds = us.holdings || [];
     // [11-03 웹 고도화 8] 휴대폰에서 손익·수익률이 화면 밖이던 것: 티커 → 수익률 → 손익 순, 회사 이름은 넓은 화면에서만.
-    out.push(card('보유 종목', `${holds.length}종목 · 종목을 누르면 일봉이 열립니다`, holds.length ? dense([
-      { label: '티커', lead: true, cell: (h) => [chip(h.bot ? (h.kind || '모멘텀') : '수동', h.bot ? 'idx' : ''), ' ', el('span', { class: 'sym', text: h.symbol })] },
+    const phoneRows = el('div', { class: 'hold-rows m-only' }, holds.map((h) => el('button', { type: 'button', class: 'hold-row', 'aria-pressed': S.pick === `US:${h.symbol}` ? 'true' : null, onClick: () => pick(h) },
+      el('span', { class: 'hr-name' }, el('b', { text: h.symbol }), ...(h.bot && (h.kind || '모멘텀') === '모멘텀' ? [] : [' ', chip(h.bot ? h.kind : '수동', '')])),
+      el('span', { class: 'hr-spark' }, spark(closesOf(d, `US:${h.symbol}`), { w: 74 })),
+      el('span', { class: `hr-rate num ${cls(h.rate)}`, text: fmtPct(isNum(h.rate) ? h.rate * 100 : null) }),
+      el('span', { class: 'hr-stop' }, `${h.name || ''} · ${fmtUsd(h.price)}`),
+      el('span', { class: `hr-pl num ${cls(h.pnl)}`, text: fmtUsd(h.pnl) }))));
+    out.push(card('보유 종목', `${holds.length}종목 · 종목을 누르면 일봉이 열립니다`, holds.length ? phoneRows : null, holds.length ? dense([
+      { label: '티커', lead: true, cell: (h) => [el('span', { class: 'sym', text: h.symbol }), ...(h.bot && (h.kind || '모멘텀') === '모멘텀' ? [] : [' ', chip(h.bot ? h.kind : '수동', '')])] },
+      { label: '60일', cell: (h) => spark(closesOf(d, `US:${h.symbol}`)) || el('span', { class: 'muted', text: NONE }) },
       { label: '수익률', right: true, tone: (h) => cls(h.rate), cell: (h) => fmtPct(isNum(h.rate) ? h.rate * 100 : null) },
       { label: '손익', right: true, tone: (h) => cls(h.pnl), cell: (h) => fmtUsd(h.pnl) },
       { label: '종목', wide: true, cell: (h) => h.name || '' },
@@ -2114,7 +2287,9 @@
     if (spent.before) out.push(el('div', { class: 'note-bar', text: `손익은 매수·매도 수수료와 증권거래세를 뺀 값입니다. 비용 반영 전 매도 ${spent.before}건은 세전 그대로입니다.` }));
     const barsHost = el('div', { class: 'chart' });
     const tags = (perf.by_tag || []).slice().sort((a, b) => (b.total || 0) - (a.total || 0));
-    out.push(card('매도 규칙별 손익', '막대 = 실현손익 합계', barsHost));
+    const ruleCards = [card('매도 규칙별 손익', '막대 = 실현손익 합계', barsHost)];
+    out.push(el('div', { class: 'grid two' }, ruleCards));
+    const rulePair = out[out.length - 1];
     queueMicrotask(() => hBars(barsHost, tags.map((g) => ({ name: g.name, value: g.known ? g.total : null, sub: `${g.count}건 · 승률 ${fmtPct(g.win_rate, 0)}` })), cur));
 
     // 매수 규칙별 · 매수일 거래량별: 팔린 매수분을 선입선출로 이어 붙여 집계한 값
@@ -2134,7 +2309,7 @@
         out.push(card(title, skipped ? `${note} · 원가 미확인 ${skipped}건 제외` : note, box));
         return;
       }
-      out.push(card(title, skipped ? `${note} · 원가 미확인 ${skipped}건 제외` : note, host));
+      rulePair.append(card(title, skipped ? `${note} · 원가 미확인 ${skipped}건 제외` : note, host));
       queueMicrotask(() => hBars(host, rows.map((g) => ({ name: g.name, value: g.known ? g.total : null, sub: entrySub(g) })), cur));
     });
 
@@ -2233,6 +2408,16 @@
       nowAccts.length && oldAccts.length ? el('details', { class: 'minor-more', 'data-fold': 'paper-old' },
         el('summary', { text: `옛 규칙 계좌 ${oldAccts.length}개 (기존점수 · 혼합1 6-1)` }), acctTable(oldAccts)) : null));
 
+    // [12-23] 지금 규칙 계좌끼리 한 그래프로 비교(시작 자본 대비 %). 색은 계좌 이름 순서로 고정.
+    const slots = nowAccts.map((a) => a.key).sort();
+    const shortName = (a) => String(a.label || '').replace(/^국내 /, '').replace(/ 1,000만원$/, '');
+    const cmp = nowAccts.filter((a) => (a.equity || []).length > 1 && slots.indexOf(a.key) < 4)
+      .map((a) => ({ name: shortName(a), seed: a.seed, slot: slots.indexOf(a.key) + 1, points: a.equity.filter((p) => Array.isArray(p) && isNum(p[1])) })).filter((s) => s.points.length > 1);
+    if (cmp.length > 1) {
+      const box = el('div', { class: 'chart' });
+      out.push(card('지금 규칙 계좌 비교', '시작 자본 대비 · 종가 기준', box));
+      queueMicrotask(() => multiChart(box, cmp));
+    }
     out.push(el('div', { class: 'tiles' },
       tile('가장 높은 수익률', fmtPct(Math.max(...accts.map((a) => a.pl_rate))),
         accts.slice().sort((a, b) => b.pl_rate - a.pl_rate)[0].label),
@@ -2327,7 +2512,8 @@
           }
           row.append(text.slice(pos));
         } else {
-          row.append(text);
+          const tag = /^(\s*)(\[[^\]]{1,20}\])/.exec(text);        // [12-23] 머리말만 색을 달리해 훑어보기 쉽게
+          if (tag) row.append(tag[1], el('span', { class: 'tag', text: tag[2] }), text.slice(tag[0].length)); else row.append(text);
         }
         return row;
       }));
@@ -2406,7 +2592,14 @@
     logs: ['A1', '=LOG.TEXT(오늘)', '로그'],
     bear: ['A1', '=BEAR.CHECK(미국,한국)', '베어마켓'],
   };
+  // [12-23] 휴대폰은 아래 상태 줄을 없애고 갱신 시각을 제목줄로 옮깁니다(같은 단추를 옮길 뿐 동작은 그대로).
+  function placeStamp() {
+    const stamp = $('#stamp'), home = window.innerWidth <= 560 ? $('.titlebar-right') : $('.statusbar');
+    if (!stamp || !home || stamp.parentNode === home) return;
+    if (home.classList.contains('titlebar-right')) home.prepend(stamp); else home.insertBefore(stamp, home.querySelector('.zoom'));
+  }
   function setFormulaBar() {
+    placeStamp();
     const [name, formula, sheet] = SHEETS[S.tab] || SHEETS.home;
     $('#namebox').textContent = name;
     $('#formula').textContent = formula;
@@ -2445,11 +2638,13 @@
   // ------------------------------------------------------------------ 시작
   // [12-17 W6] 테마: 엑셀 밝게 → 엑셀 어둡게 → 터미널(트레이딩뷰풍 · 엑셀 장식 숨김) 차례로. 저장 안 했으면 기기 설정(밝게/어둡게).
   const THEMES = ['light', 'dark', 'terminal'];
-  const THEME_NAME = { light: '엑셀 밝게', dark: '엑셀 어둡게', terminal: '터미널' };
+  const THEME_NAME = { light: '엑셀 밝게', dark: '엑셀 블랙', terminal: '터미널' };
+  // [12-23 사용자 결정] 기본 화면 = 엑셀 블랙 모드. 예전에 골라 둔 것은 한 번만 블랙으로 바꾸고, 그 뒤 ◐ 로 고른 것은 그대로 기억합니다.
+  const THEME_VERSION = '2';
   function applyTheme(theme) {
-    if (THEMES.includes(theme)) document.documentElement.dataset.theme = theme;
-    else delete document.documentElement.dataset.theme;
-    const now = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const now = THEMES.includes(theme) ? theme : 'dark';
+    document.documentElement.dataset.theme = now;
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', { light: '#217346', dark: '#0f0f0f', terminal: '#131722' }[now]));
     const next = THEMES[(THEMES.indexOf(now) + 1) % THEMES.length];
     const b = $('#theme');
     if (b) { b.title = `화면: ${THEME_NAME[now]} · 누르면 ${THEME_NAME[next]}`; b.setAttribute('aria-label', b.title); }
@@ -2458,7 +2653,7 @@
   function loadPref(name) { try { return localStorage.getItem(`pref.${name}`); } catch (e) { return null; } }
   function savePref(name, value) { try { localStorage.setItem(`pref.${name}`, String(value)); } catch (e) { /* 무시 */ } }
   async function start() {
-    try { applyTheme(localStorage.getItem('theme')); } catch (e) { applyTheme(null); }
+    try { applyTheme(loadPref('themeV') === THEME_VERSION ? localStorage.getItem('theme') : null); savePref('themeV', THEME_VERSION); } catch (e) { applyTheme(null); }
     const lastTab = loadPref('tab');
     if (lastTab && SHEETS[lastTab]) S.tab = lastTab;
     const lastLog = loadPref('logFilter');
@@ -2469,7 +2664,7 @@
       if (!(box instanceof HTMLDetailsElement)) return;
       if (restored.has(box)) { restored.delete(box); return; }
       const key = foldKey(box);
-      if (box.open) S.open.add(key); else S.open.delete(key);
+      if (box.open) { S.open.add(key); S.shut.delete(key); } else { S.open.delete(key); S.shut.add(key); }
       // 접혀 있던 칸 안의 차트·지도는 폭이 0 이라 펼칠 때 다시 그립니다.
       if (box.open && box.querySelector('.chart, .tm-host')) render(true); else requestAnimationFrame(fillHeads);
     }, true);
@@ -2477,8 +2672,7 @@
     $('#lock').addEventListener('click', lock);
     $('#stamp').addEventListener('click', () => refresh(true));
     $('#theme').addEventListener('click', () => {
-      const now = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-      const next = THEMES[(THEMES.indexOf(now) + 1) % THEMES.length];
+      const next = THEMES[(THEMES.indexOf(document.documentElement.dataset.theme || 'dark') + 1) % THEMES.length];
       applyTheme(next);
       try { localStorage.setItem('theme', next); } catch (e) { /* 무시 */ }
       render(true);
