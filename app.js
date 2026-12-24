@@ -1823,7 +1823,8 @@
 
   // [12-03] 비중 맞추는 방법(줄임 lowmom·pro · 늘림 topmom·pro · 되돌림 cut). 예전 자료(trim·add 없음)는 비율대로.
   function ladderHow(l, momLabel) {
-    const down = l.trim === 'lowmom' ? `높으면 ${momLabel} 모멘텀 낮은 종목부터 줄이고` : '높으면 보유 종목 비율대로 줄이고';
+    const when = l.trim_when === 'month' ? '높으면 다음 월 점검 때 ' : '높으면 ';      // [12-25] 주가가 올라 넘친 것
+    const down = l.trim === 'lowmom' ? `${when}${momLabel} 모멘텀 낮은 종목부터 줄이고` : `${when}보유 종목 비율대로 줄이고`;
     const cap = isNum(l.add_cap) ? `(종목당 균등 몫 ${fmtNum(l.add_cap, 1, 1)}배까지)` : '';
     const up = l.add === 'topmom' ? `낮으면 빈자리를 먼저 새 종목으로 채운 뒤 ${momLabel} 모멘텀 높은 보유 종목부터 늘림${cap}` : '낮으면 보유 종목 비율대로 늘림';
     return `${down}, ${up}${l.cut === 'lowmom' ? ` · 되돌릴 때는 ${momLabel} 모멘텀 낮은 종목부터 통째로 팖` : ''}`;
