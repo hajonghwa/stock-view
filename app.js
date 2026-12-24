@@ -1827,7 +1827,7 @@
     const down = l.trim === 'lowmom' ? `${when}${momLabel} 모멘텀 낮은 종목부터 줄이고` : `${when}보유 종목 비율대로 줄이고`;
     const cap = isNum(l.add_cap) ? `(종목당 균등 몫 ${fmtNum(l.add_cap, 1, 1)}배까지)` : '';
     const up = l.add === 'topmom' ? `낮으면 빈자리를 먼저 새 종목으로 채운 뒤 ${momLabel} 모멘텀 높은 보유 종목부터 늘림${cap}` : '낮으면 보유 종목 비율대로 늘림';
-    return `${down}, ${up}${l.cut === 'lowmom' ? ` · 되돌릴 때는 ${momLabel} 모멘텀 낮은 종목부터 통째로 팖` : ''}`;
+    return `${down}, ${up}${l.cut === 'lowmom' ? ` · 되돌릴 때는 ${momLabel} 모멘텀 낮은 종목부터 통째로 팖${l.cut_part ? '(마지막은 필요한 만큼만)' : ''}` : ''}`;
   }
 
   // [10-28] 지금 실계좌 규칙 순위(국내 혼합1 · 미국 6-1개월). PC 프로그램 '국내 순위'·'미국 순위'와 같은 자료.
