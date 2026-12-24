@@ -1944,6 +1944,29 @@
   }
 
   // ------------------------------------------------------------------ 화면: 미국
+  // [12-24] 해외주식 양도세 어림(토스 · 신한 합 · us_tax.py). 산 값을 선입선출 / 이동평균 두 가지로 계산해 나란히.
+  function usTaxCard(t) {
+    if (!t || !t.fifo || !t.avg) return null;
+    const man = (v) => `${fmtNum(v / 1e4, 0)}만원`;
+    const span = (k) => { const [a, b] = [t.fifo[k], t.avg[k]].sort((x, y) => x - y); return b - a < 5e4 ? man((a + b) / 2) : `${man(a)} ~ ${man(b)}`; };
+    const unknown = t.unknown || [];
+    const pick = (k) => (row) => man(row[k]);
+    const rows = [
+      { label: '실현손익', fifo: t.fifo.profit, avg: t.avg.profit, tone: true },
+      ...Object.entries(t.by || {}).map(([k, v]) => ({ label: `└ ${k} ${fmtNum(v.count)}건`, fifo: v.fifo, avg: v.avg, tone: true })),
+      { label: '세금', fifo: t.fifo.tax, avg: t.avg.tax },
+      { label: '남은 공제', fifo: Math.max(0, t.fifo.room), avg: Math.max(0, t.avg.room) },
+    ];
+    return fold('us-tax', card('해외주식 양도세 어림', `${t.year}년 · 토스와 신한 합`,
+      dense([
+        { label: '산 값 계산', lead: true, cell: (row) => row.label },
+        { label: '선입선출', right: true, tone: (row) => (row.tone ? cls(row.fifo) : ''), cell: pick('fifo') },
+        { label: '이동평균', right: true, tone: (row) => (row.tone ? cls(row.avg) : ''), cell: pick('avg') },
+      ], rows),
+      unknown.length ? el('div', { class: 'note', text: `산 값 모르는 매도 ${man(t.unknown_krw)}어치는 뺀 값 · 여기서 난 손익만큼 세금이 달라짐: ${unknown.slice(0, 8).map((u) => `${u.src} ${u.symbol}`).join(' · ')}${unknown.length > 8 ? ` 외 ${unknown.length - 8}` : ''}` }) : null,
+      el('div', { class: 'note', text: `${t.year}년 몫은 미국 현지 ${(t.last_trade || '').slice(5)} 체결까지 · 세금 = 이익에서 250만원 뺀 뒤 22% · 환율은 결제일 종가 · 어림값이라 신고는 증권사 양도소득 자료로` })),
+    `${t.year}년 실현 ${span('profit')} · 세금 ${span('tax')}${unknown.length ? ' · 산 값 모르는 매도 빼고' : ''}`);
+  }
   function renderUS(d) {
     const us = d.us;
     if (!us) return [missing('미국 계좌')];
@@ -1991,6 +2014,8 @@
       { label: '손절까지', right: true, cell: (h) => (h.bot ? (isNum(h.stop_gap) ? fmtPct(h.stop_gap, 1) : '손절 없음') : '봇 미관리') },
     ].filter(Boolean), holds, { onPick: pick, selected: S.pick, key: (h) => `US:${h.symbol}` }) : empty('보유 종목이 없습니다')));
     out.push(...charts);
+    const taxCard = usTaxCard(d.us_tax);
+    if (taxCard) out.push(taxCard);
     if ((d.rules || {}).us_h1) {
       return layout(pickPanel(d, 'US'), out, [h1PlanCard(us.h1, 'US', pick, d), rankNowCard((d.rank_now || {}).us, 'US', pick)]);
     }
