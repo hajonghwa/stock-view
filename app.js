@@ -17,7 +17,6 @@
     tab: 'home', perfMarket: 'KR', paperPick: '', logDate: null, logFilter: 'all', logQuery: '', tradeQuery: '',
     tradeLimit: 60, busy: false, width: 0,
     pick: null,          // 'KR:005930' - 고른 종목
-    pickSrc: null,       // [10-20] 'SH' 면 히트맵의 신한 칸에서 고름
     sub: 'chart',        // 차트 아래 탭: chart | rule | trade | data
     assetMode: 'bot', assetPeriod: 'all', usAssetMode: 'bot',     // [11-03] 미국 '봇 vs S&P500'
     perfScope: 'now',    // [11-03] 성과 탭: 'now' 지금 규칙만 · 'all' 전체
@@ -1368,9 +1367,7 @@
     const sub = tabs.some(([id]) => id === S.sub) ? S.sub : 'chart';
     const entry = (d.bars || {})[S.pick] || null;
     const own = ((market === 'US' ? (d.us || {}).holdings : (d.kr || {}).holdings) || []).find((h) => h.symbol === symbol) || null;
-    // [10-20] 신한 보유 · [10-21] 해외 줄(market 'US')도
-    const shin = ((d.shinhan || {}).holdings || []).find((h) => h.symbol === symbol && (h.market || 'KR') === market) || null;
-    const hold = (S.pickSrc === 'SH' ? shin || own : own || shin) || null;
+    const hold = own;
     const watch = (d.watchlist || []).find((w) => w.symbol === symbol) || null;
     const rank = (d.ranks || []).find((r) => r.symbol === symbol) || null;
     const cand = ((d.us || {}).candidates || []).find((c) => c.symbol === symbol) || null;
@@ -1387,7 +1384,7 @@
       el('div', { class: 'subtabs', role: 'group' }, tabs.map(([id, label]) =>
         el('button', { type: 'button', 'aria-pressed': String(sub === id), text: label, onClick: () => { S.sub = id; render(true); } }))),
       body);
-    const rate = hold ? (market === 'US' && hold !== shin ? (isNum(hold.rate) ? hold.rate * 100 : null) : hold.pl_rate) : null;
+    const rate = hold ? (market === 'US' ? (isNum(hold.rate) ? hold.rate * 100 : null) : hold.pl_rate) : null;
     if (sub === 'chart') {
       const host = el('div', { class: 'chart' });
       put(body, el('div', { class: 'chips asset-controls', role: 'group', 'aria-label': '일봉 기간' }, [[22, '1개월'], [65, '3개월'], [0, '전체']].map(([n, text]) =>
@@ -1407,7 +1404,7 @@
         ], hold.levels.filter((v) => isNum(v.price) && v.price > 0))));
       }
     } else if (sub === 'check') {
-      put(body, checkList(d, symbol, hold && hold !== shin ? hold : own));
+      put(body, checkList(d, symbol, own));
     } else if (sub === 'rule') {
       if (!hold) put(body, empty('보유 중인 종목이 아닙니다. 매도 규칙은 보유할 때만 계산합니다.'));
       else if (market === 'KR') {
@@ -1444,9 +1441,7 @@
       if (hold) {
         push('현재가', fmtPrice(hold.price, market)); push('평단', fmtPrice(hold.avg, market));
         push('수량', isNum(hold.qty) ? String(hold.qty) : null);
-        push('평가손익', hold === shin ? fmtMoney(hold.pl, 'KRW')              // 신한(해외도) 손익은 원화
-          : fmtMoney(market === 'US' ? hold.pnl : hold.pl, market === 'US' ? 'USD' : 'KRW'));
-        if (hold === shin && market === 'US' && isNum(hold.fx)) push('환율(읽은 때)', `${fmtNum(hold.fx, 2)}원`);
+        push('평가손익', fmtMoney(market === 'US' ? hold.pnl : hold.pl, market === 'US' ? 'USD' : 'KRW'));
       }
       if (watch) {
         push('관찰 방식', watch.mode); push('점수', watch.score); push('진입선', fmtPrice(watch.entry));
@@ -1496,11 +1491,10 @@
       el('p', { class: 'muted', text: '✓ 맞음 · ✗ 안 맞음 · △ 안 맞아도 자리가 남으면 삼 · — 자료 없음. 빈 칸·순번은 어림(이번 주 매도·돈 부족 전).' }));
     return out;
   }
-  function pickRow(market, src = null) {
+  function pickRow(market) {
     return (row) => {
       const id = `${market}:${row.symbol}`;
-      S.pick = S.pick === id && (S.pickSrc || null) === src ? null : id;
-      S.pickSrc = src;                       // [10-20] 'SH' = 히트맵의 신한 칸을 누름(상세에 신한 수량·평단)
+      S.pick = S.pick === id ? null : id;
       render(true);
       if (S.pick && window.innerWidth < 1040) requestAnimationFrame(() => {
         const node = $('.split > .side'), view = $('#view');
@@ -1518,40 +1512,16 @@
     return [el('div', { class: 'split' }, el('div', { class: 'main grid' }, main), el('div', { class: 'side idle grid' }, idle))];
   }
 
-  // [10-20] 신한 계좌 한 줄(조회 전용). 주식 평가금액만(예수금 제외) · 읽은 시각을 함께 적고, 오래되면 노랑.
-  function shinhanHealth(sh) {
-    if (!sh) return null;
-    const health = sh.health || {};
-    return el('div', { class: health.kind === 'normal' ? 'muted' : 'warn-text',
-      role: 'status', text: health.text || '신한 갱신 상태 확인 중' });
-  }
-  function shinhanLine(sh) {
-    if (!sh) return null;
-    if (!sh.summary) return shinhanHealth(sh);
-    const s = sh.summary;
-    const when = sh.updated_at ? ago(sh.updated_at).text : '읽은 적 없음';
-    // [11-03 웹 고도화 9] 주의 글(정해 둔 말만 옴)은 한 줄 요약 + 펼치기. 옛 자료(warnings 없음)는 message 한 덩어리.
-    const warns = Array.isArray(sh.warnings) ? sh.warnings.filter(Boolean) : (sh.message ? [sh.message] : []);
-    return el('div', { class: 'muted', style: 'margin-top:4px' },
-      shinhanHealth(sh),
-      `신한 주식 ${fmtWon(s.eval)} · ${s.count}종목${s.overseas ? `(해외 ${s.overseas})` : ''} · 손익 `,
-      el('span', { class: cls(s.pl), text: isNum(s.pl) ? `${fmtWon(s.pl)} (${fmtPct(s.pl_rate)})` : NONE }),
-      ` · ${when} 읽음`,
-      warns.length ? el('details', { class: 'note-more' }, el('summary', { class: sh.stale ? 'warn-text' : '', text: `주의 ${warns.length}건` }),
-        el('ul', {}, warns.map((w) => el('li', { text: w })))) : null);
-  }
-  // [11-03 웹 고도화 3] 전체 자산 = 토스 국내(예수금 포함) + 토스 미국(평가 + 매수 가능 · 원화 환산) + 신한 주식(예수금 제외)
+  // [11-03 웹 고도화 3] 전체 자산 = 토스 국내(예수금 포함) + 토스 미국(평가 + 매수 가능 · 원화 환산)
   //   [12-17] 홈 카드와 요약 바(W1)가 같은 값을 쓰게 함수로 뺐습니다.
   function assetTotals(d) {
     const kr = d.kr || {}, us = d.us || {};
     const sum = kr.summary;
     const fx = usdKrw(d);
     const usTotal = isNum(us.value) ? us.value + (isNum(us.buying_power) ? us.buying_power : 0) : null;
-    const shEval = ((d.shinhan || {}).summary || {}).eval;
     const parts = [];
     if (sum) parts.push({ label: '토스 국내', krw: sum.total, text: fmtWon(sum.total) });
     if (isNum(usTotal)) parts.push({ label: '토스 미국', krw: fx ? usTotal * fx : null, text: `${fmtUsd(usTotal)}${fx ? ` (${fmtCompact(usTotal * fx)}원)` : ''}` });
-    if (isNum(shEval)) parts.push({ label: '신한 주식', krw: shEval, text: fmtWon(shEval) });
     const grand = parts.length > 1 && parts.every((p) => isNum(p.krw)) ? parts.reduce((a, p) => a + p.krw, 0) : null;
     return { sum, parts, grand };
   }
@@ -1624,7 +1594,7 @@
       .forEach((h) => out.push(alertBox('warn small', null, el('div', { class: 'alert-line', text: `[점검] ${h.message}` }))));
     const today = todayLine(d);
     const { parts, grand } = assetTotals(d);
-    const hero = card(isNum(grand) ? '전체 자산' : '총자산', isNum(grand) ? `토스 국내·미국${parts.some((p) => p.label === '신한 주식') ? ' + 신한 주식(신한 예수금 제외)' : ' · 예수금 포함'}` : '국내 계좌 · 예수금 포함',
+    const hero = card(isNum(grand) ? '전체 자산' : '총자산', isNum(grand) ? '토스 국내·미국 · 예수금 포함' : '국내 계좌 · 예수금 포함',
       el('div', { class: 'hero num', text: isNum(grand) ? fmtWon(grand) : sum ? fmtWon(sum.total) : NONE }),
       isNum(grand) ? assetBar(parts, grand) : null,
       isNum(grand) ? el('div', { class: 'asset-parts' }, parts.map((p, i) => el('span', { class: 'part' }, el('i', { class: `sw s${i + 1}` }), el('span', { class: 'k', text: p.label }), ' ', el('b', { class: 'num', text: p.text }),
@@ -1635,7 +1605,6 @@
         today ? null : [' · ', el('span', { class: cls(sum.day), text: `오늘 ${fmtWon(sum.day)} (${fmtPct(sum.day_rate)})` })]) : empty('보유 조회 전입니다'),
       today,
       isNum(us.value) ? el('div', { class: 'muted', style: 'margin-top:6px' }, `${isNum(grand) ? '토스 미국 평가손익 ' : `미국 ${fmtUsd(us.value)} · 손익 `}`, el('span', { class: cls(us.pnl), text: fmtUsd(us.pnl) })) : null,
-      shinhanLine(d.shinhan),
       el('div', { style: 'margin-top:10px' }, statusPills(d)),
       (d.rules || {}).kr_h1 ? krMarketLine(d.kr_h1, (d.rank_now || {}).kr) : null,
       d.status && d.status.us_status ? el('div', { class: 'muted', style: 'font-size:13px;margin:4px 0 6px', text: `미국 상태: ${d.status.us_status}` }) : null);
@@ -1945,7 +1914,7 @@
   }
 
   // ------------------------------------------------------------------ 화면: 미국
-  // [12-24] 해외주식 양도세 어림(토스 · 신한 합 · us_tax.py). 산 값을 선입선출 / 이동평균 두 가지로 계산해 나란히.
+  // [12-24] 해외주식 양도세 어림(토스 + 12-24까지의 신한 체결 기록 · us_tax.py). 산 값을 선입선출 / 이동평균 두 가지로 계산해 나란히.
   function usTaxCard(t) {
     if (!t || !t.fifo || !t.avg) return null;
     const man = (v) => `${fmtNum(v / 1e4, 0)}만원`;
@@ -1958,7 +1927,7 @@
       { label: '세금', fifo: t.fifo.tax, avg: t.avg.tax },
       { label: '남은 공제', fifo: Math.max(0, t.fifo.room), avg: Math.max(0, t.avg.room) },
     ];
-    return fold('us-tax', card('해외주식 양도세 어림', `${t.year}년 · ${(t.sources || ['토스', '신한']).length > 1 ? '토스와 신한 합' : '토스만'}`,
+    return fold('us-tax', card('해외주식 양도세 어림', `${t.year}년 · ${(t.sources || ['토스']).length > 1 ? '토스 + 지난 신한 체결' : '토스만'}`,
       dense([
         { label: '산 값 계산', lead: true, cell: (row) => row.label },
         { label: '선입선출', right: true, tone: (row) => (row.tone ? cls(row.fifo) : ''), cell: pick('fifo') },
@@ -2052,17 +2021,6 @@
         krw: h.eval, money: h.eval, currency: 'KRW', day: isNum(h.chg) ? h.chg : (isNum(h.day_rate) ? h.day_rate : null),
         pl: isNum(h.pl_rate) ? h.pl_rate : null,
         account: h.source === 'manual' ? '국내 직접' : '국내 봇', sector: h.sector || '업종 모름' });
-    }
-    // [10-20] 신한 계좌(조회 전용 · 읽기 프로그램이 남긴 자료). 계좌는 '신한'.
-    //   [10-21] 해외 줄(market 'US')은 미국 범위로 · 원화 크기는 읽은 때 환율로 바꾼 값(eval), 미국 범위 크기는 달러 평가(eval_fx)
-    for (const h of ((d.shinhan || {}).holdings || [])) {
-      if (!isNum(h.eval) || h.eval <= 0 || !isNum(h.price) || h.price <= 0) { noPrice.push(h.name || h.symbol); continue; }
-      const us = h.market === 'US';
-      items.push({ id: `SH:${h.symbol}`, market: us ? 'US' : 'KR', symbol: h.symbol, name: h.name || h.symbol,
-        label: us ? h.symbol : (h.name || h.symbol), krw: h.eval,
-        money: us ? ((!h.currency || h.currency === 'USD') && isNum(h.eval_fx) ? h.eval_fx : null) : h.eval,
-        currency: us ? 'USD' : 'KRW', day: isNum(h.day_rate) ? h.day_rate : null, pl: isNum(h.pl_rate) ? h.pl_rate : null,
-        account: '신한', sector: h.sector || '업종 모름' });
     }
     for (const h of ((d.us || {}).holdings || [])) {
       if (!isNum(h.value) || h.value <= 0 || !isNum(h.price) || h.price <= 0) { noPrice.push(h.symbol); continue; }
@@ -2187,7 +2145,7 @@
       .map((it) => ({ ...it, size: scope === 'US' ? it.money : it.krw }))
       .filter((it) => isNum(it.size) && it.size > 0)
       .sort((a, b) => b.size - a.size);
-    // [11-03 웹 고도화 9] 업종으로 볼 때는 같은 종목(예: 신한·토스 둘 다 가진 삼성전자)을 한 칸으로 합칩니다.
+    // [11-03 웹 고도화 9] 업종으로 볼 때는 같은 종목(예: 봇과 직접 둘 다 가진 종목)을 한 칸으로 합칩니다.
     //   오늘·수익률은 금액 비중으로 가중 평균 · 칸을 누르면 큰 쪽 계좌의 상세 · 계좌로 볼 때는 따로.
     if (by === 'sector') {
       const merged = new Map();
@@ -2207,7 +2165,7 @@
     }
     const currency = scope === 'US' ? 'USD' : 'KRW';
     if (!items.length) {
-      return card('보유 종목 히트맵', null, controls, shinhanHealth(d.shinhan),
+      return card('보유 종목 히트맵', null, controls,
         empty(scope === 'all' && !fx ? '환율을 받지 못해 전체 지도를 그릴 수 없습니다. 국내·미국을 따로 보세요.' : '보유 종목이 없습니다'));
     }
     const total = items.reduce((a, it) => a + it.size, 0);
@@ -2235,39 +2193,18 @@
         el('span', { class: 'muted', text: ` · 상위 3 ${fmtPct((top3 / total) * 100, 1)}` })),
       el('span', {}, `가장 큰 ${by === 'sector' ? '업종' : '계좌'} ${groups[0].name} `, el('b', { class: 'num', text: fmtPct((groups[0].size / total) * 100, 1) })));
     const host = el('div', { class: 'chart tm-host' });
-    const pick = (it) => pickRow(it.market, String(it.id).startsWith('SH:') ? 'SH' : null)(it);
-    const selId = S.pick ? (S.pickSrc === 'SH' ? S.pick.replace(/^(KR|US):/, 'SH:') : S.pick) : null;
+    const pick = (it) => pickRow(it.market)(it);
+    const selId = S.pick || null;
     const notes = [];
     if (scope !== 'KR' && all.some((it) => it.market === 'US')) {
       notes.push(scope === 'all' && fx ? `미국은 달러/원 ${fmtNum(fx, 1)}원으로 바꿔 크기를 맞췄습니다 · 미국 '오늘'은 직전 미국 장 기준` : "미국 '오늘'은 직전 미국 장 기준");
     }
     if (scope === 'all' && !fx && all.some((it) => it.market === 'US')) notes.push('환율을 받지 못해 미국 종목은 빠졌습니다');
-    const shin = d.shinhan || {}, shs = shin.summary || {};
-    const shKr = scope !== 'US' && all.some((it) => it.account === '신한' && it.market === 'KR');
-    const shUs = scope !== 'KR' && all.some((it) => it.account === '신한' && it.market === 'US');
-    if (shKr || shUs) {
-      // [10-22] 신한 해외는 체결 기록으로 계산한 수량·평단에 토스 시세·달러/원을 붙인 값(인디 해외잔고 조회가 빈 응답)
-      const ovsNote = shs.overseas_source === 'fills' ? '해외는 체결 기록으로 계산한 수량·평단 × 토스 시세'
-        : shs.overseas_source === 'statement'
-          ? (shs.overseas_base_day ? `해외는 신한 잔고확인서(${shs.overseas_base_day.slice(5)}) + 그 뒤 체결 · 수량·평단 × 토스 시세`
-            : '해외는 신한 잔고확인서(전 영업일) 수량·평단 × 토스 시세')
-          : "해외는 인디가 준 전일종가 대비";
-      notes.push(`신한은 ${shin.updated_at ? ago(shin.updated_at).text : '시각 모름'} 읽은 값`
-        + (shKr ? " · 신한 '오늘'은 보관 일봉의 전날 종가 대비" : '') + (shUs ? ` (${ovsNote})` : ''));
-      const chk = shs.overseas_check;
-      if (shUs && chk && isNum(chk.diff_pct) && Math.abs(chk.diff_pct) >= 5) {
-        notes.push(`신한 기록 해외 평가 ${fmtWon(chk.shinhan)}${chk.date ? `(${chk.date.slice(5)})` : ''}와 ${fmtPct(chk.diff_pct, 1)} 차이`);
-      }
-      if (shUs && (shs.overseas_partial || []).length) notes.push(`수량·원가 일부 미확인 (손익은 확인된 원가만): ${shs.overseas_partial.join(', ')}`);
-      if (shUs && (shs.overseas_recent || []).length) notes.push(`신한 해외 체결 반영: ${shs.overseas_recent.join(', ')}`);
-      if (shUs && (shs.overseas_stale || []).length) notes.push(`현재가 미확인 · 과거 가격 참고: ${shs.overseas_stale.join(', ')}`);
-    }
-    const lost = noPrice.concat((shs.unpriced || []).filter((n) => !noPrice.includes(n)));
-    if (lost.length) notes.push(`시세 없음(지도에서 뺌): ${lost.join(', ')}`);
+    if (noPrice.length) notes.push(`시세 없음(지도에서 뺌): ${noPrice.join(', ')}`);
     queueMicrotask(() => treemap(host, groups, total, { colorKey, selected: selId, onPick: pick }));
     // [11-03 웹 고도화 9] 안내가 폰에서 10줄 넘던 것: 첫 줄만 보이고 나머지는 펼치기
     // [12-17 W2] 접힘: 제목줄에 종목 수·금액·오늘 한 줄(펼치면 지도·표)
-    return fold('map', card('보유 종목 히트맵', `${by === 'sector' ? '업종별' : '계좌별'} · 칸을 누르면 일봉`, controls, shinhanHealth(d.shinhan), summary, host, mapLegend(colorKey),
+    return fold('map', card('보유 종목 히트맵', `${by === 'sector' ? '업종별' : '계좌별'} · 칸을 누르면 일봉`, controls, summary, host, mapLegend(colorKey),
       notes.length ? el('div', { class: 'chart-note', text: notes[0] }) : null,
       notes.length > 1 ? el('details', { class: 'note-more' }, el('summary', { text: `안내 ${notes.length - 1}개 더` }),
         el('ul', {}, notes.slice(1).map((n) => el('li', { text: n })))) : null,

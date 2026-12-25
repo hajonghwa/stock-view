@@ -706,8 +706,6 @@ article.card > .rulebox { padding: 6px 8px; }
 details.tm-table { margin: 0 0 8px; }
 details.tm-table > .table-wrap { margin-top: 6px; }
 
-/* [10-20] 신한 계좌 한 줄: 오래된 자료 표시 */
-.warn-text { color: var(--warn-ink); background: var(--warn-bg); border-radius: 4px; padding: 0 4px; }
 /* [12-11 사용자 요청] 국내 조건 체크리스트(상세 '조건' 칸): ✓ 맞음 · ✗ 안 맞음 · △ 안 맞아도 자리가 남으면 삼 · — 자료 없음 */
 .chk { display: inline-block; min-width: 1.2em; text-align: center; font-weight: 700; }
 .chk.ok { color: var(--good-ink); }
