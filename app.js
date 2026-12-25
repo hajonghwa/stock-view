@@ -1624,7 +1624,7 @@
       .forEach((h) => out.push(alertBox('warn small', null, el('div', { class: 'alert-line', text: `[점검] ${h.message}` }))));
     const today = todayLine(d);
     const { parts, grand } = assetTotals(d);
-    const hero = card(isNum(grand) ? '전체 자산' : '총자산', isNum(grand) ? '토스 국내·미국 + 신한 주식(신한 예수금 제외)' : '국내 계좌 · 예수금 포함',
+    const hero = card(isNum(grand) ? '전체 자산' : '총자산', isNum(grand) ? `토스 국내·미국${parts.some((p) => p.label === '신한 주식') ? ' + 신한 주식(신한 예수금 제외)' : ' · 예수금 포함'}` : '국내 계좌 · 예수금 포함',
       el('div', { class: 'hero num', text: isNum(grand) ? fmtWon(grand) : sum ? fmtWon(sum.total) : NONE }),
       isNum(grand) ? assetBar(parts, grand) : null,
       isNum(grand) ? el('div', { class: 'asset-parts' }, parts.map((p, i) => el('span', { class: 'part' }, el('i', { class: `sw s${i + 1}` }), el('span', { class: 'k', text: p.label }), ' ', el('b', { class: 'num', text: p.text }),
@@ -1958,7 +1958,7 @@
       { label: '세금', fifo: t.fifo.tax, avg: t.avg.tax },
       { label: '남은 공제', fifo: Math.max(0, t.fifo.room), avg: Math.max(0, t.avg.room) },
     ];
-    return fold('us-tax', card('해외주식 양도세 어림', `${t.year}년 · 토스와 신한 합`,
+    return fold('us-tax', card('해외주식 양도세 어림', `${t.year}년 · ${(t.sources || ['토스', '신한']).length > 1 ? '토스와 신한 합' : '토스만'}`,
       dense([
         { label: '산 값 계산', lead: true, cell: (row) => row.label },
         { label: '선입선출', right: true, tone: (row) => (row.tone ? cls(row.fifo) : ''), cell: pick('fifo') },
