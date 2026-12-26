@@ -21,6 +21,7 @@
     assetMode: 'bot', assetPeriod: 'all', usAssetMode: 'bot',     // [11-03] 미국 '봇 vs S&P500'
     perfScope: 'now',    // [11-03] 성과 탭: 'now' 지금 규칙만 · 'all' 전체
     mapScope: 'all', mapColor: 'day', mapGroup: 'sector',   // [10-16] 홈 히트맵: 범위·색·묶음
+    mapOwner: 'bot',     // [12-26] 히트맵 대상: 'bot' 봇이 산 종목 · 'all' 직접 산 종목까지
     candle: 65,          // [12-23] 종목 차트에서 볼 봉 수(22 · 65 · 0 = 전체)
     shut: new Set(),     // [12-23] 기본으로 펼친 칸(넓은 화면 히트맵)을 직접 접은 것
     open: new Set(),     // [12-17 W2] 펼쳐 둔 접는 칸(시트|이름). 2분마다 다시 그려도 그대로 둡니다.
@@ -103,7 +104,7 @@
   // 저장 사유의 단항 숫자 부호만 표시용으로 정리합니다. 날짜·12-1·전략 결합 '+'는 보존합니다.
   function tradeReasonText(value) {
     return String(value || '').replace(/(^|[\s·:：=(\[])\+(?=\d|\$\d)/g, '$1')
-      .replace(/(^|[\s·:：=(\[])-(?=\d|\$\d)/g, '$1' + MINUS);
+      .replace(/(^|[\s·:：=(\[])-(?=\d|\$\d)/g, '$1' + MINUS).replace(/<=/g, '≤').replace(/>=/g, '≥');
   }
   // 줄인 표기(축 눈금·작은 칸). step 을 주면 눈금 간격에 맞춰 소수 자리를 정합니다(148만·148만 처럼 겹쳐 보이지 않게).
   function fmtCompact(v, currency, step = 0) {
@@ -712,8 +713,10 @@
   function rebase(points) {
     const data = comparePoints(points);
     if (!data.length) return [];
-    const base = data[0];
-    return data.map((p) => ({ date: p.date, bot: p.bot / base.bot * 100, kospi: p.kospi / base.kospi * 100 }));
+    const base = data[0], rule = data.find((p) => isNum(p.rule) && p.rule > 0);
+    // [12-26] rule = 실계좌와 같은 규칙의 가상계좌(있는 날만). 기간 첫날에 값이 있을 때만 같은 0% 에서 시작합니다.
+    return data.map((p) => ({ date: p.date, bot: p.bot / base.bot * 100, kospi: p.kospi / base.kospi * 100,
+      ...(rule === base && isNum(p.rule) ? { rule: p.rule / base.rule * 100 } : {}) }));
   }
   function yearDrawdown(points) {
     let year = '', botPeak = 0, kospiPeak = 0;
@@ -770,7 +773,8 @@
     if (points.length < 2) { host.append(empty('그래프를 그릴 자료가 아직 부족합니다')); return; }
     // [12-23 전문 차트] 첫날 = 0% 로 보고 오른쪽 축에 수익률(%)을 씁니다. 두 선 사이는 앞선 쪽 색으로 옅게 칠합니다.
     const W = chartWidth(host), H = drawdown ? 130 : height, L = 6, R = 58, T = 10, B = 22, zero = drawdown ? 0 : 100;
-    const values = points.flatMap((p) => [p.bot, p.kospi]);
+    const ruled = !drawdown && points.filter((p) => isNum(p.rule)).length > 1;
+    const values = points.flatMap((p) => (ruled && isNum(p.rule) ? [p.bot, p.kospi, p.rule] : [p.bot, p.kospi]));
     const ticks = niceTicks(Math.min(...values, zero), Math.max(...values, zero), drawdown ? 3 : 4);
     const min = ticks[0], max = ticks[ticks.length - 1], last = points.length - 1, end = points[last];
     const x = (i) => L + i * (W - L - R) / last, y = (v) => T + (max - v) * (H - T - B) / (max - min || 1);
@@ -790,6 +794,7 @@
       for (const [name, edge] of [['a', 0], ['b', H]]) { const clip = svg('clipPath', { id: `${id}${name}` }); clip.append(svg('path', { d: `${line('kospi')}L${x(last)},${edge}L${L},${edge}Z` })); defs.append(clip); }
       root.append(defs, svg('path', { d: `${line('bot')}${back('kospi')}Z`, class: 'band ahead', 'clip-path': `url(#${id}a)` }), svg('path', { d: `${line('bot')}${back('kospi')}Z`, class: 'band behind', 'clip-path': `url(#${id}b)` }));
     }
+    if (ruled) root.append(svg('path', { d: points.map((p, i) => [p.rule, i]).filter(([v]) => isNum(v)).map(([v, i], k) => `${k ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(''), class: 'rule-series' }));
     root.append(svg('path', { d: line('kospi'), class: 'index-series' }), svg('path', { d: line('bot'), class: drawdown ? 'dd-line' : 'series' }));
     points.forEach((p, i) => { if (flags[p.date]) root.append(svg('path', { d: `M${x(i).toFixed(1)},${H - B - 7}l4,7h-8Z`, class: 'flow-flag' })); });     // 예산 변경·입출금 날은 아래 축에 작은 세모
     axisTag(root, box, tk, pct(end.kospi, 1), 'index'); axisTag(root, box, tb, pct(end.bot, 1), drawdown ? 'down' : 'main');
@@ -798,6 +803,7 @@
       const p = points[i];
       read.replaceChildren();
       put(read, el('b', { text: p.date.slice(2) }), el('span', { class: `m ${drawdown ? 'kd' : 'kbot'}`, text: `봇 ${pct(p.bot, 1)}` }), el('span', { class: 'm kidx', text: `${idx} ${pct(p.kospi, 1)}` }),
+        ruled && isNum(p.rule) ? el('span', { class: 'm krule', text: `같은 규칙 가상 ${pct(p.rule, 1)}` }) : null,
         drawdown ? null : el('span', { text: `봇이 ${gapText(p.bot - p.kospi, '')}` }), flags[p.date] ? el('span', { class: 'flag-text', text: `▲ ${flags[p.date]}` }) : null);
     };
     say(last);
@@ -843,11 +849,15 @@
           onClick: () => { S.assetPeriod = key; draw(); } }));
       }
       const visible = compareWindow(data, S.assetPeriod), normalized = rebase(visible), last = normalized[normalized.length - 1];
+      const ruled = isNum(last.rule);
       const falls = yearDrawdown(data).filter((p) => visible.some((v) => v.date === p.date));
       const host = el('div', { class: 'chart' }), ddHost = el('div', { class: 'chart' });
       put(body, periods, el('div', { class: 'compare-summary', text: `${visible[0].date.slice(5)} 이후 · 봇 ${fmtPct(last.bot - 100, 1)} · ${o.idx} ${fmtPct(last.kospi - 100, 1)} · 봇이 ${gapText(last.bot - last.kospi, `${o.idx} 기준`)}` }),
+        ruled ? el('div', { class: 'compare-summary', text: `같은 규칙 가상계좌 ${fmtPct(last.rule - 100, 1)} · 봇이 ${gapText(last.bot - last.rule, '가상계좌 기준')}` }) : null,
         o.note ? el('div', { class: 'chart-note', text: o.note }) : null,
+        ruled && o.ruleNote ? el('div', { class: 'chart-note', text: o.ruleNote }) : null,
         host, el('div', { class: 'legend compare-legend' }, el('span', { class: 'bot-value', text: '━ 봇' }), el('span', { class: 'index-value', text: `━ ${o.idx}` }),
+          ruled ? el('span', { class: 'rule-value', text: '┅ 같은 규칙 가상계좌' }) : null,
           el('span', { class: 'muted', text: '기간 첫 기록 = 0%' }), Object.keys(flags).length ? el('span', { class: 'muted', text: '▲ 예산 변경·입출금 날' }) : null),
         el('div', { class: 'chart-note', text: '그 해 안 최고 대비 하락 · 해가 바뀌면 최고값을 새로 계산' }), ddHost,
         el('div', { class: 'yearly-compare' }, dense([
@@ -869,6 +879,7 @@
     return compareCard({ title: '봇 vs 코스피', points: kr.vs_index, idx: '코스피', mode: 'assetMode',
       sub: adjusted ? '예산 변경·입출금 보정' : '입출금 자동 보정 없음',
       note: adjusted ? '봇 = 운용자산의 시간가중 수익률 · 직접매매 예산 변경·입출금은 뺌(! 표시 날)' : null,
+      ruleNote: '같은 규칙 가상계좌 = 1,000만원으로 종가에 돌린 계산 · 12-16부터 실계좌 규칙 그대로, 그 전은 바로 앞 규칙 · 금액과 그동안의 규칙이 달라 봇과 똑같지는 않습니다',
       other: { label: '계좌 총액', note: '입금·직접 산 종목 포함 · 봇 성과 아님', currency: 'KRW', label2: '계좌 자산',
         points: (kr.equity || []).map((p) => ({ x: p.date, y: p.value })) } });
   }
@@ -1562,7 +1573,7 @@
   }
   // [12-23] 홈의 '봇 vs 지수' 작은 그래프(국내 · 미국). 값과 계산은 국내·미국 시트의 큰 그래프와 같습니다.
   function trendCard(title, idx, points, tab) {
-    const data = comparePoints(points || []);
+    const data = comparePoints(points || []).map((p) => ({ ...p, rule: null }));      // 홈의 작은 그래프는 두 선만
     if (data.length < 2) return null;
     const last = rebase(data).pop();
     const host = el('div', { class: 'chart' });
@@ -1576,6 +1587,49 @@
     const us = ((d.us || {}).vs_index || []).map((p) => ({ ...p, kospi: p.index }));
     const boxes = [trendCard('국내 봇 vs 코스피', '코스피', (d.kr || {}).vs_index, 'kr'), trendCard('미국 봇 vs S&P500', 'S&P500', us, 'us')].filter(Boolean);
     return boxes.length > 1 ? el('div', { class: 'grid two' }, boxes) : boxes[0] || null;
+  }
+  // [12-26] 다음 점검 미리보기: 매매와 같은 계산을 지금 자료로 미리 돌린 것(next_check.py · 주문 없음).
+  const dayText = (day) => (/^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? `${String(day).slice(5)}(${'일월화수목금토'[new Date(`${day}T00:00:00Z`).getUTCDay()]})` : NONE);
+  function nextCheckCard(d, markets) {
+    const data = d.next_check || {};
+    const kr = markets.includes('KR') ? data.kr : null, us = markets.includes('US') ? data.us : null;
+    if (!kr && !us) return null;
+    const parts = [];
+    const names = (rows, name) => rows.map((r) => el('div', { class: 'nc-row' }, el('b', { text: name(r) }), el('span', { class: 'muted', text: r.note || '' })));
+    const block = (label, rows, name, none) => el('div', { class: 'nc-block' }, el('h3', { class: 'minor', text: `${label} ${rows.length}` }),
+      rows.length ? names(rows, name) : el('div', { class: 'muted nc-none', text: none }));
+    if (kr) {
+      const price = (r) => `${fmtNum(r.rank)}위 · ${fmtWon(r.price)}${isNum(r.qty) ? (r.qty > 0 ? ` · 약 ${fmtNum(r.qty)}주` : ' · 돈이 모자라 못 살 수 있음') : ''}`;
+      const buy = (kr.buy || []).map((r) => ({ ...r, note: price(r) }));
+      parts.push(el('div', { class: 'nc-head' }, el('b', { text: `국내 ${dayText(kr.on)} ${kr.time || '15:18'}` }), chip(kr.monthly ? '월 점검' : '주간 점검', 'idx'), kr.block ? chip('시장 필터 켜짐', 'warn') : null),
+        el('div', { class: 'nc-grid' },
+          block('팔 후보', (kr.sell || []).map((r) => ({ ...r, note: r.why })), (r) => r.name, '없음'),
+          kr.block ? el('div', { class: 'nc-block' }, el('h3', { class: 'minor', text: '살 후보 0' }), el('div', { class: 'muted nc-none', text: '시장 필터가 켜져 새로 사지 않음' }),
+            buy.length ? el('details', { class: 'minor-more', 'data-fold': 'nc-blocked' }, el('summary', { text: `필터가 풀리면 살 종목 ${buy.length}` }), names(buy, (r) => r.name)) : null)
+            : block('살 후보', buy, (r) => r.name, '없음')),
+        (kr.near || []).length ? el('div', { class: 'chart-note', text: `매도선에 가까움: ${kr.near.map((r) => `${r.name}(${r.why})`).join(', ')}` }) : null,
+        el('div', { class: 'chart-note', text: `${mmdd(kr.day)} 종가로 셈 · 그날 가격에 따라 바뀝니다${kr.sure === false ? ' · 휴장일이면 다음 거래일' : ''}` }));
+    }
+    if (us) {
+      parts.push(el('div', { class: 'nc-head' }, el('b', { text: `미국 ${dayText(us.on)} 밤` }), chip('월 점검', 'idx')),
+        el('div', { class: 'nc-grid' },
+          block('팔 후보', (us.sell || []).map((r) => ({ ...r, note: r.why })), (r) => r.symbol, '없음'),
+          block('살 후보', (us.buy || []).map((r) => ({ ...r, note: `${fmtNum(r.rank)}위 · ${r.name}` })), (r) => r.symbol, '없음')),
+        el('div', { class: 'chart-note', text: `${mmdd(us.day)} 종가로 셈 · 그날 순위에 따라 바뀝니다` }));
+    }
+    const first = kr || us;
+    return card('다음 점검 미리보기', kr ? `국내 ${dayText(first.on)} · 팔 ${(kr.sell || []).length} · 살 ${kr.block ? 0 : (kr.buy || []).length}` : `미국 ${dayText(first.on)}`, parts);
+  }
+  // [12-26] 전날 판단 다시 계산(recheck.py): 확정 자료로 다시 셈한 결과. 최신이 위 · 다른 점은 펼쳐서.
+  function recheckCard(d) {
+    const r = d.recheck;
+    if (!r) return null;
+    const rows = r.rows || [], bad = rows.length && !rows[0].ok;
+    const row = (x) => el('div', { class: 'rc-row' }, el('div', {}, chip(x.ok ? '같음' : '확인 필요', x.ok ? 'cash' : 'warn'), ' ', el('span', { text: x.line || '' })),
+      (x.problems || []).length || (x.moved || []).length ? el('ul', {}, (x.problems || []).map((t) => el('li', { class: 'bad', text: t })), (x.moved || []).map((t) => el('li', { class: 'muted', text: `참고: ${t}` }))) : null);
+    return card('전날 판단 다시 계산', rows.length ? (bad ? '확인 필요' : '이상 없음') : '화~토 아침',
+      rows.length ? rows.slice(0, 2).map(row) : empty('아직 결과가 없습니다 · 화~토 아침 8시 5분 뒤에 나옵니다'),
+      rows.length > 2 ? el('details', { class: 'minor-more', 'data-fold': 'rc-more' }, el('summary', { text: `지난 결과 ${rows.length - 2}개` }), rows.slice(2).map(row)) : null);
   }
   // 전체 자산을 계좌별로 나눈 막대(글자 줄과 같은 순서)
   function assetBar(parts, grand) {
@@ -1609,6 +1663,8 @@
       (d.rules || {}).kr_h1 ? krMarketLine(d.kr_h1, (d.rank_now || {}).kr) : null,
       d.status && d.status.us_status ? el('div', { class: 'muted', style: 'font-size:13px;margin:4px 0 6px', text: `미국 상태: ${d.status.us_status}` }) : null);
     out.push(hero);
+    const nextBox = nextCheckCard(d, ['KR', 'US']);
+    if (nextBox && S.width < 1040) out.push(nextBox);         // 휴대폰은 자산 바로 아래 · 넓은 화면은 오른쪽 맨 위
     const trends = homeTrends(d);
     if (trends) out.push(trends);
     // [12-23] 넓은 화면은 히트맵을 펼친 채로(직접 접으면 접힌 대로) — 예전엔 왼쪽 아래가 비어 있었습니다.
@@ -1630,11 +1686,16 @@
       ? { ...p, running: sameDay ? within(p) : !!p.running, done: false }
       : { ...p, done: sameDay ? p.time <= now.hm : p.done }));
     const next = plan.find((p) => !p.done && !p.running);
-    idle.push(el('div', { class: 'grid two' },
-      card('지금 확인', `${urgent.length}건`, itemList(urgent, '확인할 것이 없습니다')),
-      card('매수 대기', `${(t.waiting || []).length}종목`, itemList(t.waiting, '대기 종목이 없습니다'))));
-    idle.push(card('매수 안 한 이유', `${(t.skipped || []).length}종목 · 조건까지 갔는데 막힌 것만`,
-      itemList(t.skipped, '오늘 막힌 종목이 없습니다', 12)));
+    // [12-26] 빈 카드 셋(지금 확인 · 매수 대기 · 매수 안 한 이유)은 한 줄로. 내용이 있는 것만 카드로 폅니다.
+    const waiting = t.waiting || [], skipped = t.skipped || [];
+    if (urgent.length) idle.push(card('지금 확인', `${urgent.length}건`, itemList(urgent, '확인할 것이 없습니다')));
+    if (waiting.length) idle.push(card('매수 대기', `${waiting.length}종목`, itemList(waiting, '대기 종목이 없습니다')));
+    if (skipped.length) idle.push(card('매수 안 한 이유', `${skipped.length}종목 · 조건까지 갔는데 막힌 것만`, itemList(skipped, '오늘 막힌 종목이 없습니다', 12)));
+    const none = [urgent.length ? '' : '지금 확인할 것', waiting.length ? '' : '매수 대기', skipped.length ? '' : '매수가 막힌 종목'].filter(Boolean);
+    if (none.length) idle.push(el('div', { class: 'none-line muted', text: `${none.join(' · ')} 없음` }));
+    if (nextBox && S.width >= 1040) idle.push(nextBox);
+    const again = recheckCard(d);
+    if (again) idle.push(again);
     const brief = briefCard(d);
     if (brief) idle.push(brief);
     const marketBox = marketCard(d);            // [11-10] 시장 요약 · 주도주 후보 (자료가 없으면 안 보임)
@@ -1732,6 +1793,8 @@
     out.push(assetCompareCard(kr));            // [12-17 W5] 보유 표가 먼저, 봇 vs 코스피는 그 아래
     const rules = d.rules || {};
     const idle = [];
+    const nextBox = nextCheckCard(d, ['KR']);
+    if (nextBox) idle.push(nextBox);
     if (rules.kr_h1) idle.push(h1PlanCard(d.kr_h1, 'KR', pick, d));
     if (rules.kr_h1) idle.push(rankNowCard((d.rank_now || {}).kr, 'KR', pick,
       (krMarket(d.kr_h1, (d.rank_now || {}).kr) || {}).state === 'block'));   // [11-04] VKOSPI 해제면 막지 않음 · [12-22] 해제 한도가 지났으면 막음
@@ -1862,6 +1925,11 @@
     const results = plan.results || null;
     const filled = (r, side) => { const x = results && results[r.symbol]; return x && x[side] > 0 ? fmtUsd(x[side]) : null; };
     const unbought = results ? buy.filter((r) => !filled(r, 'buy')) : [];
+    // [12-26] 국내도 계획 옆에 실제 결과(그 주 봇 체결 · 못 산 이유). 옛 자료(done 없음)는 예전처럼.
+    const done = market === 'KR' && plan.done ? plan.done : null;
+    const count = (r, side) => ((done || {})[r.symbol] || {})[side] || 0;
+    const krMissed = done ? buy.filter((r) => !count(r, 'buy')) : [];
+    const doneText = done && (sell.length || buy.length) ? ` · 실제 매도 ${sell.filter((r) => count(r, 'sell')).length} · 매수 ${buy.length - krMissed.length}` : '';
     // 손절은 늘 '고점 대비 하락' 이라 설정 부호(−20 / 20)와 관계없이 −로 씁니다.
     const stop = isNum(plan.stop) && plan.stop !== 0 ? `고점 대비 ${fmtPct(-Math.abs(plan.stop), 0)} 손절` : '고점 대비 손절 끔';
     const keep = isNum(plan.keep) ? fmtPct(plan.keep, 0) : NONE;
@@ -1898,10 +1966,14 @@
       market === 'KR' ? krMarketLine(plan, (d.rank_now || {}).kr) : null,
       el('h3', { class: 'minor', text: `자격 상위 ${(plan.top || []).length}` }),
       (plan.top || []).length ? list(plan.top) : empty('자격 있는 종목이 없습니다'),
-      el('h3', { class: 'minor', text: `매도 ${sell.length} · 매수 ${buy.length}${left.length ? ` · 재시도 ${left.length}` : ''}${blocked.length ? ` · 시장 필터로 보류 ${blocked.length}` : ''}` }),
-      sell.length ? list(sell, [{ label: '사유', cell: (r) => r.why || '' },
+      el('h3', { class: 'minor', text: `매도 ${sell.length} · 매수 ${buy.length}${left.length ? ` · 재시도 ${left.length}` : ''}${blocked.length ? ` · 시장 필터로 보류 ${blocked.length}` : ''}${doneText}` }),
+      sell.length ? list(sell, [done ? { label: '결과', right: true, cell: (r) => (count(r, 'sell') ? `${fmtNum(count(r, 'sell'))}주 팖` : chip('못 팖', 'warn')) } : null,
+        { label: '사유', cell: (r) => r.why || '' },
         results ? { label: '체결', right: true, cell: (r) => filled(r, 'sell') || '안 팜' } : null].filter(Boolean)) : null,
-      buy.length ? list(buy, [results ? { label: '체결', right: true, cell: (r) => filled(r, 'buy') || '안 삼' } : { label: '구분', cell: () => '매수' }]) : null,
+      buy.length ? list(buy, [results ? { label: '체결', right: true, cell: (r) => filled(r, 'buy') || '안 삼' }
+        : done ? { label: '결과', right: true, cell: (r) => (count(r, 'buy') ? `${fmtNum(count(r, 'buy'))}주 삼` : chip('못 삼', 'warn')) }
+        : { label: '구분', cell: () => '매수' }]) : null,
+      krMissed.length ? el('div', { class: 'chart-note' }, krMissed.map((r) => el('div', { text: `못 삼 ${r.name || r.symbol} · ${(plan.missed || {})[r.symbol] || '이유 기록 없음'}` }))) : null,
       unboughtNote,
       left.length ? list(left, [{ label: '구분', cell: () => '다음 종가에 재시도' }]) : null,
       blocked.length ? list(blocked, [{ label: '구분', cell: () => '시장 필터로 이번 주 안 삼' }]) : null,
@@ -2132,12 +2204,15 @@
   //   버튼(범위·색·묶음)은 카드 안에, 요약은 한 줄로, 비중 순 표는 접어 둡니다(홈이 길어지지 않게).
   function mapCard(d) {
     const fx = usdKrw(d);
-    const { items: all, noPrice } = mapItems(d, fx);
+    const { items: every, noPrice } = mapItems(d, fx);
+    const mine = every.filter((it) => /봇$/.test(it.account));
+    const owner = S.mapOwner === 'bot' && mine.length ? 'bot' : 'all', all = owner === 'bot' ? mine : every;
     const scope = S.mapScope, colorKey = S.mapColor, by = S.mapGroup;
     const seg = (label, key, options) => el('div', { class: 'seg', role: 'group', 'aria-label': label },
       options.map(([k, text]) => el('button', { type: 'button', 'aria-pressed': String(S[key] === k), text,
         onClick: () => { S[key] = k; render(true); } })));
     const controls = el('div', { class: 'controls tm-controls' },
+      mine.length && mine.length < every.length ? seg('대상', 'mapOwner', [['bot', '봇 종목'], ['all', '직접 산 것까지']]) : null,
       seg('범위', 'mapScope', [['all', '전체'], ['KR', '국내'], ['US', '미국']]),
       seg('색', 'mapColor', [['day', '오늘'], ['pl', '수익률']]),
       seg('묶음', 'mapGroup', [['sector', '업종'], ['account', '계좌']]));
@@ -2200,6 +2275,7 @@
       notes.push(scope === 'all' && fx ? `미국은 달러/원 ${fmtNum(fx, 1)}원으로 바꿔 크기를 맞췄습니다 · 미국 '오늘'은 직전 미국 장 기준` : "미국 '오늘'은 직전 미국 장 기준");
     }
     if (scope === 'all' && !fx && all.some((it) => it.market === 'US')) notes.push('환율을 받지 못해 미국 종목은 빠졌습니다');
+    if (owner === 'bot' && mine.length < every.length) notes.push(`직접 산 ${every.length - mine.length}종목은 뺐습니다('직접 산 것까지' 를 누르면 보임)`);
     if (noPrice.length) notes.push(`시세 없음(지도에서 뺌): ${noPrice.join(', ')}`);
     queueMicrotask(() => treemap(host, groups, total, { colorKey, selected: selId, onPick: pick }));
     // [11-03 웹 고도화 9] 안내가 폰에서 10줄 넘던 것: 첫 줄만 보이고 나머지는 펼치기
@@ -2242,11 +2318,14 @@
       tile('실현손익', total.known ? fmtMoney(total.total, cur) : '—',
         isNum(spent.total) && spent.total > 0 ? `수수료·세금 ${fmtMoney(spent.total, cur)} 차감` : `원가 미확인 ${total.unknown || 0}건 제외`,
         cls(total.total)),
-      tile('승률', fmtPct(total.win_rate, 0), `매도 ${total.count || 0}건 · 매수 ${perf.buys || 0}건`),
+      tile(perf.idle ? '승률(주식만)' : '승률', fmtPct(total.win_rate, 0), `매도 ${total.count || 0}건 · 매수 ${perf.buys || 0}건`),
       tile('평균 손익', isNum(total.avg) ? fmtMoney(total.avg, cur) : '—', isNum(total.profit_factor) ? `이익/손실 비율 ${fmtNum(total.profit_factor, 2)}` : '', cls(total.avg)),
       tile('최대 낙폭', isNum(curve.max_drawdown) && curve.max_drawdown < 0 ? fmtMoney(curve.max_drawdown, cur) : '없음',
         curve.peak_date && curve.trough_date ? `${String(curve.peak_date).slice(5)} → ${String(curve.trough_date).slice(5)}` : '누적 실현손익 기준', curve.max_drawdown < 0 ? 'down' : '')));
 
+    // [12-26] 쉬는 돈(CD ETF · SGOV) 매매는 승률·손익·그래프에서 빼고 여기 한 줄로만
+    const idleTrades = perf.idle || {};
+    if ((idleTrades.sells || 0) + (idleTrades.buys || 0) > 0) out.push(el('div', { class: 'note-bar', text: `쉬는 ${cur === 'USD' ? '달러(SGOV)' : '현금(CD ETF)'} 매매 ${(idleTrades.sells || 0) + (idleTrades.buys || 0)}건(손익 ${fmtMoney(idleTrades.total || 0, cur)})은 위 숫자와 그래프에서 뺐습니다.` }));
     if (spent.before) out.push(el('div', { class: 'note-bar', text: `손익은 매수·매도 수수료와 증권거래세를 뺀 값입니다. 비용 반영 전 매도 ${spent.before}건은 세전 그대로입니다.` }));
     const barsHost = el('div', { class: 'chart' });
     const tags = (perf.by_tag || []).slice().sort((a, b) => (b.total || 0) - (a.total || 0));
@@ -2320,8 +2399,8 @@
     });
 
     // 지금 규칙만 볼 때 체결 목록은 전체 목록에서 같은 기준(사유 앞글자)으로 거릅니다(자료 크기 때문에 따로 안 보냄).
-    const trades = nowOnly ? ((all[S.perfMarket] || {}).trades || []).filter((t) => nowTags.some((p) => String(t.tag || '').startsWith(p)))
-      : (perf.trades || []);
+    const trades = (nowOnly ? ((all[S.perfMarket] || {}).trades || []).filter((t) => nowTags.some((p) => String(t.tag || '').startsWith(p)))
+      : (perf.trades || [])).filter((t) => !perf.idle || !/^파킹/.test(String(t.tag || '')));
     const search = el('input', { class: 'search', type: 'search', placeholder: '종목·사유 검색', value: S.tradeQuery, 'aria-label': '체결 검색' });
     const body = el('tbody');
     const more = el('button', { type: 'button', class: 'small-button', text: '더 보기' });
@@ -2335,7 +2414,7 @@
         el('td', { class: 'r', text: fmtQty(t.qty) }),
         el('td', { class: 'r', text: fmtPrice(t.price, S.perfMarket) }),
         el('td', { class: `r ${cls(t.realized)}`, text: isNum(t.realized) ? fmtMoney(t.realized, cur) : '' }),
-        el('td', { class: 'wrap' }, el('b', { text: t.tag || '' }), t.reason ? ` · ${t.reason}` : ''))));
+        el('td', { class: 'wrap' }, el('b', { text: t.tag || '' }), t.reason ? ` · ${tradeReasonText(t.reason)}` : ''))));
       more.hidden = rows.length <= S.tradeLimit;
     };
     search.addEventListener('input', () => { S.tradeQuery = search.value; S.tradeLimit = 60; fill(); });
@@ -2464,7 +2543,8 @@
       box.replaceChildren(...lines.map((line) => {
         const row = el('div', { class: lineClass(line) });
         const m = line.match(/^(\d{4}-\d{2}-\d{2} )?(\d{2}:\d{2}:\d{2})(.*)$/);
-        const text = m ? m[3] : line;
+        const whole = m ? m[3] : line, long = whole.length > 420 && !q;      // [12-26] 아주 긴 줄(설정 목록 등)은 앞부분만 · 누르면 전부
+        const text = long ? `${whole.slice(0, 160)}…` : whole;
         if (m) row.append(el('span', { class: 't', text: m[2] }));
         if (q) {
           const lower = text.toLowerCase(), ql = q.toLowerCase();
@@ -2478,6 +2558,7 @@
           const tag = /^(\s*)(\[[^\]]{1,20}\])/.exec(text);        // [12-23] 머리말만 색을 달리해 훑어보기 쉽게
           if (tag) row.append(tag[1], el('span', { class: 'tag', text: tag[2] }), text.slice(tag[0].length)); else row.append(text);
         }
+        if (long) row.append(' ', el('button', { type: 'button', class: 'link', text: `${fmtNum(whole.length - 160)}자 더`, onClick: (e) => { e.target.replaceWith(whole.slice(160)); } }));
         return row;
       }));
       if (!lines.length) box.append(el('div', { class: 'empty', text: '맞는 줄이 없습니다' }));

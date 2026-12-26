@@ -1031,3 +1031,21 @@ table.dense td { border-bottom-color: var(--grid); }
 :root[data-theme="terminal"] .chart .tag-box.main { fill: #8f6a12; }
 .chart .multi { stroke-width: 2.3; }
 .compare-legend .bot-value { color: var(--c-main); } .compare-legend .index-value { color: var(--c-index); }
+
+/* [12-26] 다음 점검 미리보기 · 다시 계산 · 같은 규칙 가상계좌 선 */
+.nc-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; font-size: 14px; }
+.card-head + .nc-head, .card-subline + .nc-head { margin-top: 4px; }
+.nc-head ~ .nc-head { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--grid); }
+.nc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 18px; }
+.nc-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding: 5px 0; border-top: 1px solid var(--grid); font-size: 14px; }
+.nc-row .muted, .nc-none { font-size: 13px; }
+.nc-block h3.minor { margin: 8px 0 2px; }
+.nc-block h3.minor + .nc-row { border-top: 0; }
+.rc-row { padding: 7px 0; border-top: 1px solid var(--grid); font-size: 14px; }
+.card-head + .rc-row, .card-subline + .rc-row { border-top: 0; }
+.rc-row ul { margin: 5px 0 0; padding-left: 18px; font-size: 13px; }
+.rc-row li.bad { color: var(--ink); }
+.none-line { padding: 8px 10px; font-size: 13px; background: var(--surface); border: 1px solid var(--grid); }
+.chart .rule-series { fill: none; stroke: var(--ma60); stroke-width: 1.8; stroke-dasharray: 5 4; stroke-linejoin: round; }
+.readout .krule::before { background: var(--ma60); }
+.compare-legend .rule-value { color: var(--ma60); }
