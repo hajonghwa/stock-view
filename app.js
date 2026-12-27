@@ -1615,7 +1615,7 @@
         el('div', { class: 'nc-grid' },
           block('팔 후보', (us.sell || []).map((r) => ({ ...r, note: r.why })), (r) => r.symbol, '없음'),
           block('살 후보', (us.buy || []).map((r) => ({ ...r, note: `${fmtNum(r.rank)}위 · ${r.name}` })), (r) => r.symbol, '없음')),
-        el('div', { class: 'chart-note', text: `${mmdd(us.day)} 종가로 셈 · 그날 순위에 따라 바뀝니다` }));
+        el('div', { class: 'chart-note', text: us.ahead ? `순위는 점검 날 기준 · 100일선·급변은 ${mmdd(us.day)} 종가로 셈` : `${mmdd(us.day)} 종가로 셈 · 그날 순위에 따라 바뀝니다` }));
     }
     const first = kr || us;
     return card('다음 점검 미리보기', kr ? `국내 ${dayText(first.on)} · 팔 ${(kr.sell || []).length} · 살 ${kr.block ? 0 : (kr.buy || []).length}` : `미국 ${dayText(first.on)}`, parts);
