@@ -1049,3 +1049,14 @@ table.dense td { border-bottom-color: var(--grid); }
 .chart .rule-series { fill: none; stroke: var(--ma60); stroke-width: 1.8; stroke-dasharray: 5 4; stroke-linejoin: round; }
 .readout .krule::before { background: var(--ma60); }
 .compare-legend .rule-value { color: var(--ma60); }
+
+/* [12-28] 규칙을 한 줄씩 */
+.rule-lines { margin: 0; padding-left: 16px; }
+.rule-lines li { margin: 2px 0; }
+/* [12-28] 휴대폰 보유 줄의 당일 등락률 */
+.hold-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.hr-spark { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.hr-day { font-size: 12px; white-space: nowrap; }
+/* [12-28] 주도주: 등급마다 머리말 하나 */
+.item.one { display: block; }
+.lead-head { display: flex; align-items: center; gap: 6px; }
