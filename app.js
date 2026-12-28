@@ -137,6 +137,31 @@
     [/늘음/g, '증가'], [/줄음/g, '감소'], [/채점/g, '순위 계산'],
   ];
   const easy = (value) => WORDS.reduce((t, [from, to]) => t.replace(from, to), tradeReasonText(value));
+  // [12-28 사용자 요청] 로그의 미국 주문·체결 줄: 무엇을 샀는지·팔았는지가 먼저 보이게(예전 형식의 줄도 화면에서만 바꿔 적음).
+  //   'SELL SGOV [파킹매도] CRL 매수 자금 …' 은 CRL 을 산 것이 아니라, 살 돈을 만들려고 SGOV 를 조금 판 것.
+  function logText(value) {
+    const t = String(value || '');
+    let m = /^(\s*)\[미국 주문\] (BUY|SELL) (\S+) \[([^\]]*)\] (.*?)(?: · 체결 확인 대기)?$/.exec(t);
+    if (m) {
+      const [, gap, side, sym, tag, why] = m, buy = side === 'BUY';
+      if (/^파킹/.test(tag)) {
+        const need = /^(\S+) (?:전환 정리 )?매수 자금.*?(\$[\d.,]+)?$/.exec(why), idle = /^쉬는 달러 (\$[\d.,]+)/.exec(why);
+        return buy ? `${gap}[미국 주문] 쉬는 달러 ${idle ? idle[1] + ' ' : ''}넣기 · ${sym}(단기 국채 ETF) 사기`
+          : `${gap}[미국 주문] 쉬는 달러 꺼내기 · ${sym}(단기 국채 ETF) 팔기 · ${need ? `${need[1]} 살 돈 마련(아직 ${need[1]} 산 것 아님)${need[2] ? ` · 모자란 ${need[2]}` : ''}` : easy(why)}`;
+      }
+      const usd = /종목당 (\$[\d.,]+)/.exec(why);
+      const text = easy(why.replace(/ · 종목당 \$[\d.,]+/, '')).replace('오늘 자격 상위', '오늘 살 만한 종목');
+      return `${gap}[미국 주문] ${sym} ${buy ? '사기' : '팔기'}${usd ? ' ' + usd[1] : ''} · ${tagText(tag)}${text ? ' · ' + text : ''}`;
+    }
+    m = /^(\s*)\[미국 체결\] (BUY|SELL) (\S+) (\S+)주 · (\S+)(?: · (.*))?$/.exec(t);
+    if (m) {
+      const [, gap, side, sym, qty, state, tag] = m, buy = side === 'BUY', extra = state === 'FILLED' ? '' : ` · ${state}`;
+      if (!Number(qty)) return `${gap}[미국 체결] ${sym} ${buy ? '못 삼' : '못 팖'} · 체결 없음(${state})`;
+      return /^파킹/.test(tag || '') ? `${gap}[미국 체결] 쉬는 달러 ${buy ? '넣음' : '꺼냄'} · ${sym} ${qty}주 ${buy ? '샀음' : '팔았음'}${extra}`
+        : `${gap}[미국 체결] ${sym} ${buy ? '샀음' : '팔았음'} · ${qty}주${tag ? ' · ' + tagText(tag) : ''}${extra}`;
+    }
+    return t;
+  }
   // 사고판 이유의 짧은 이름(장부 태그 → 화면). 없는 것은 그대로.
   const TAGS = { 혼합1매수: '순위 매수', 혼합1매도: '순위·평균선 매도', 혼합1손절: '최고가 대비 손절', 지금규칙매수: '순위 매수', 지금규칙매도: '순위·평균선 매도', 지금규칙손절: '최고가 대비 손절',
     파킹매수: '쉬는 돈 넣기', 파킹매도: '쉬는 돈 빼기', VIX계단매수: '공포지수 비중 늘림', VIX계단매도: '공포지수 비중 줄임', B정리매수: '비중 맞춤 매수', B정리매도: '비중 맞춤 매도',
@@ -2659,8 +2684,8 @@
   ];
   function lineClass(s) {
     if (/실패|오류|안전 정지|예외/.test(s)) return 'warn';
-    if (/\[(신규매수|눌림목매수|추가매수|눌림목돌파매수)|매수\]|BUY/.test(s)) return 'buy';
-    if (/(손절|익절|매도)\]|SELL|전량 매도|절반 1주 매도/.test(s)) return 'sell';
+    if (/\[(신규매수|눌림목매수|추가매수|눌림목돌파매수)|매수\]|BUY|\[미국 (주문|체결)\] .*(사기|샀음)/.test(s)) return 'buy';
+    if (/(손절|익절|매도)\]|SELL|전량 매도|절반 1주 매도|\[미국 (주문|체결)\] .*(팔기|팔았음)/.test(s)) return 'sell';
     if (/^\S+ \S+ \[(시스템|재시작|코드 변경|설정)/.test(s)) return 'sys';
     return '';
   }
@@ -2677,11 +2702,12 @@
     const draw = (scroll) => {
       const filter = (LOG_FILTERS.find((f) => f[0] === S.logFilter) || LOG_FILTERS[0])[2];
       const q = S.logQuery.trim();
-      const lines = current.lines.filter((line) => filter(line) && (!q || line.toLowerCase().includes(q.toLowerCase())));
+      const plain = (line) => { const m = line.match(/^((?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2})(.*)$/); return m ? m[1] + logText(m[2]) : line; };
+      const lines = current.lines.filter((line) => filter(line) && (!q || (line + plain(line)).toLowerCase().includes(q.toLowerCase())));
       box.replaceChildren(...lines.map((line) => {
         const row = el('div', { class: lineClass(line) });
         const m = line.match(/^(\d{4}-\d{2}-\d{2} )?(\d{2}:\d{2}:\d{2})(.*)$/);
-        const whole = m ? m[3] : line, long = whole.length > 420 && !q;      // [12-26] 아주 긴 줄(설정 목록 등)은 앞부분만 · 누르면 전부
+        const whole = m ? logText(m[3]) : line, long = whole.length > 420 && !q;      // [12-26] 아주 긴 줄(설정 목록 등)은 앞부분만 · 누르면 전부
         const text = long ? `${whole.slice(0, 160)}…` : whole;
         if (m) row.append(el('span', { class: 't', text: m[2] }));
         if (q) {
