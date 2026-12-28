@@ -1990,7 +1990,9 @@
   function usLadderRows(l, vixNow = null) {
     if (!l) return [['주식 비중', '공포지수(VIX)에 따라 바꿈']];
     const park = l.park || 'SGOV';
-    let now = isNum(l.target) ? `주식 ${fmtPct(l.target, 0)} · 단기 국채 ETF(${park}) ${fmtPct(100 - l.target, 0)}` : '오늘 비중 아직 없음';
+    // [12-29] 작은 매수에 쓸 달러(keep_cash %)를 남기는 날부터는 주식 · SGOV · 달러 셋으로 적음
+    const rest = isNum(l.target) ? 100 - l.target : 0, keep = l.cash_from && isNum(l.keep_cash) ? Math.min(l.keep_cash, rest) : 0;
+    let now = isNum(l.target) ? `목표 주식 ${fmtPct(l.target, 0)} · 단기 국채 ETF(${park}) ${fmtPct(rest - keep, 0)}${keep > 0 ? ` · 달러 ${fmtPct(keep, 0)}` : ''}` : '오늘 비중 아직 없음';
     if (isNum(l.vix)) now += ` · 전날 공포지수 ${fmtNum(l.vix, 1, 1)}${l.vix_day ? `(${String(l.vix_day).slice(5)})` : ''}${l.fresh === false ? ' · 최신 아님' : ''}`;
     const v = vixNow && isNum(vixNow.price) ? vixNow.price : null, n = ladderNext(l, v);
     if (n) {
