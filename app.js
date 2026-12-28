@@ -2000,7 +2000,8 @@
     const steps = (l.steps || []).map(([x, p]) => `${fmtNum(x)} 이상 ${fmtPct(p, 0)}`).join(' · ');
     return [['지금 비중', now],
       ['공포지수(VIX)별 주식 비중', `평소 ${fmtPct(l.base, 0)} · ${steps} · ${fmtNum(l.reset)} 밑으로 내려오면 ${fmtPct(l.base, 0)}로 되돌림`],
-      ['비중 맞추기', `목표와 ${fmtNum(l.band)}%p 넘게 벌어지면 · ${ladderHow(l)}`]];
+      ['비중 맞추기', `목표와 ${fmtNum(l.band)}%p 넘게 벌어지면 · ${ladderHow(l)}`],
+      ...(l.cash_from ? [['새 종목 살 돈', `${String(l.cash_from).slice(5)}부터 손에 든 달러로만 삼(봇 자산의 ${fmtPct(l.keep_cash, 0)}를 남겨 둠) · 주식이 목표보다 ${fmtNum(l.band)}%p 넘게 모자랄 때만 ${park}를 팔아서 삼`]] : [])];
   }
 
   // [12-03] 비중 맞추는 방법(줄임 lowmom·pro · 늘림 topmom·pro · 되돌림 cut). 예전 자료(trim·add 없음)는 비율대로.
@@ -2008,7 +2009,8 @@
     const when = l.trim_when === 'month' ? '많으면 다음 달 첫 점검 때 ' : '많으면 ';      // [12-25] 주가가 올라 넘친 것
     const down = l.trim === 'lowmom' ? `${when}순위 낮은 종목부터 줄이고` : `${when}모든 종목을 조금씩 줄이고`;
     const cap = isNum(l.add_cap) ? `(한 종목은 고르게 나눈 몫의 ${fmtNum(l.add_cap, 1, 0)}배까지)` : '';
-    const up = l.add === 'topmom' ? `모자라면 빈자리를 새 종목으로 채운 뒤 순위 높은 보유 종목을 더 삼${cap}` : '모자라면 모든 종목을 조금씩 더 삼';
+    const up = l.add !== 'topmom' ? '모자라면 모든 종목을 조금씩 더 삼' : l.cash_from && l.short_first === 'held' ? `모자라면 순위 높은 보유 종목부터 더 삼${cap}`
+      : `모자라면 빈자리를 새 종목으로 채운 뒤 순위 높은 보유 종목을 더 삼${cap}`;
     return `${down}, ${up}${l.cut === 'lowmom' ? ` · 공포지수가 내려와 되돌릴 때는 순위 낮은 종목부터 팖${l.cut_part ? '(마지막 종목은 필요한 만큼만)' : ''}` : ''}`;
   }
 
