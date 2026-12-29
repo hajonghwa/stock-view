@@ -402,6 +402,7 @@ select, .search {
 }
 .search { flex: 1; min-width: 140px; }
 .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.chips.view-switch { padding: 8px 8px 6px; }     /* [12-29] 시트 안 보기 바꾸기(가상투자) */
 .chips button { flex: none; border: 1px solid var(--border); background: var(--surface); border-radius: 2px; padding: 3px 10px; font-size: 13px; color: var(--ink-2); }
 .chips button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
@@ -1005,6 +1006,7 @@ table.dense td { border-bottom-color: var(--grid); }
 /* 축 딱지: 바탕색 위 글자는 늘 흰색(밝은 노랑만 검정) */
 .chart .tag-box.main { fill: #17804e; } .chart .tag-box.up { fill: #c93d41; } .chart .tag-box.down { fill: #2f6fc4; } .chart .tag-box.index { fill: #555b61; }
 .chart .tag-box.s1 { fill: #17804e; } .chart .tag-box.s2 { fill: #6a5fc4; } .chart .tag-box.s3 { fill: #966300; } .chart .tag-box.s4 { fill: #b03f68; }
+:root[data-theme="terminal"] .chart .tag-box.s1 { fill: #966300; } :root[data-theme="terminal"] .chart .tag-box.s3 { fill: #17804e; }   /* [12-29] 이 화면은 s1 노랑 · s3 청록이라 딱지 색도 맞춤 */
 .chart .last-tag { fill: #fff; font-weight: 700; }
 .chart .cross { stroke: var(--muted); stroke-dasharray: 3 3; }
 .chart .cross-box { fill: #3c4248; } .chart .cross-text { fill: #fff; font-weight: 600; }

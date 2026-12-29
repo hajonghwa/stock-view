@@ -14,7 +14,8 @@
 
   const S = {
     cfg: null, key: null, salt: null, iv: null, data: null, lastFetch: 0,
-    tab: 'home', perfMarket: 'KR', paperPick: '', logDate: null, logFilter: 'all', logQuery: '', tradeQuery: '',
+    tab: 'home', perfMarket: 'KR', paperPick: '', paperView: 'forward',     // [12-29] 가상투자: 'forward' 실계좌와 비교 · 'accounts' 계좌 자세히
+    logDate: null, logFilter: 'all', logQuery: '', tradeQuery: '',
     tradeLimit: 60, busy: false, width: 0,
     pick: null,          // 'KR:005930' - 고른 종목
     sub: 'chart',        // 차트 아래 탭: chart | rule | trade | data
@@ -1027,7 +1028,7 @@
     return d;
   }
   // [12-23] 여러 계좌를 한 그래프로: 모두 있는 첫날 = 100. 색은 계좌마다 고정(순서가 바뀌어도 그대로).
-  function multiChart(host, series, { height = 210 } = {}) {
+  function multiChart(host, series, { height = 210, legend = true, label = '가상계좌 비교 · 처음 넣은 돈 대비', note = '처음 넣은 돈 = 0%' } = {}) {
     host.replaceChildren();
     const days = [...new Set(series.flatMap((s) => s.points.map((p) => p[0])))].sort();
     const from = series.map((s) => s.points[0][0]).sort().pop();
@@ -1043,7 +1044,7 @@
     const all = lines.flatMap((s) => s.v).filter(isNum);
     const ticks = niceTicks(Math.min(...all, 100), Math.max(...all, 100)), min = ticks[0], max = ticks[ticks.length - 1];
     const x = (i) => L + (i * (W - L - R)) / last, y = (v) => T + ((max - v) * (H - T - B)) / (max - min || 1);
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '가상계좌 비교 · 처음 넣은 돈 대비' });
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': label });
     const ends = lines.map((s) => ({ s, y: y(s.v[last]) })).sort((a, b) => a.y - b.y);
     ends.forEach((e, i) => { if (i && e.y < ends[i - 1].y + 17) e.y = ends[i - 1].y + 17; });
     const over = ends.length ? ends[ends.length - 1].y - (H - B - 4) : 0;
@@ -1060,7 +1061,7 @@
       cross.show(x(i), py, fmtPct(max - ((py - T) * (max - min)) / (H - T - B) - 100, 1), axis[i].slice(5)); say(i);
     });
     host.append(root, read);
-    put(host, el('div', { class: 'legend' }, lines.map((s) => el('span', {}, el('i', { class: `line s${s.slot}` }), ` ${s.name}`)), el('span', { class: 'muted', text: '처음 넣은 돈 = 0%' })));
+    if (legend) put(host, el('div', { class: 'legend' }, lines.map((s) => el('span', {}, el('i', { class: `line s${s.slot}` }), ` ${s.name}`)), el('span', { class: 'muted', text: note })));
   }
 
   // [12-23] 규칙별 손익: 이름 줄과 막대 줄을 나눠 글자가 막대·숫자와 겹치지 않게 하고, 막대는 모두 왼쪽에서 시작합니다(이익 빨강 · 손실 파랑).
@@ -2592,13 +2593,84 @@
   const seedText = (a) => (a.currency === 'USD' ? `$${fmtNum(a.seed, 0)}` : a.seed >= 1e8 ? `${fmtNum(a.seed / 1e8, 1, 0)}억원` : `${fmtNum(a.seed / 1e4, 0)}만원`);
   const paperName = (a) => (PAPER_NAMES[a.key] || String(a.label || '').replace(/ [\d,]+(만|억)?원$| \$[\d,]+$/, '').replace('기존점수', '옛 점수 규칙').replace('혼합1(6-1)', '6개월 상승률 규칙'));
   const paperLabel = (a) => `${paperName(a)} · ${seedText(a)}`;
+  // [12-29 사용자 요청] 실계좌와 비교: 가상계좌를 실제로 앞으로 돌린 기간만(지난 자료로 채운 기간은 뺌) + 체결 차이.
+  const FORWARD_NAMES = { REAL: '실제 계좌(봇)', KOSPI: '코스피', ...PAPER_NAMES };
+  const FORWARD_LINES = ['REAL', 'KR52_10M', 'KRNOW_10M', 'KOSPI'];     // 그래프는 4개만(나머지는 표에) · 색은 이 순서로 고정
+  const badText = (v, dp = 2) => (isNum(v) ? (Math.abs(v) < 0.005 ? '같음' : `${fmtNum(Math.abs(v), dp)}% ${v > 0 ? '불리' : '유리'}`) : NONE);
+  function renderForward(d) {
+    const f = d.forward || {}, out = [], rows = f.rows || [], by = (k) => rows.find((r) => r.key === k);
+    const mine = by('REAL'), same = by('KR52_10M');
+    if (mine && same && (f.lines || []).length) {
+      const have = ((d.kr || {}).holdings || []).filter((h) => h.source === 'core').map((h) => h.symbol);
+      const paper = (((d.paper || {}).accounts || []).find((a) => a.key === 'KR52_10M') || {}).holdings || [];
+      const both = paper.filter((h) => have.includes(h.symbol)).length;
+      const early = f.days < f.need;
+      out.push(el('div', { class: 'tiles' },
+        tile('실제 계좌(봇)', fmtPct(mine.ret, 1), `최대 하락 ${fmtPct(Math.abs(mine.mdd), 1)}`, cls(mine.ret)),
+        tile('같은 규칙 가상계좌', fmtPct(same.ret, 1), `최대 하락 ${fmtPct(Math.abs(same.mdd), 1)}`, cls(same.ret)),
+        tile('실제 계좌가', gapText(same.gap, ''), have.length && paper.length ? `겹치는 종목 ${both}개(${have.length}개 중)` : '')));
+      const box = el('div', { class: 'chart' }), fall = el('div', { class: 'chart' });
+      const pick = FORWARD_LINES.map((key, i) => ({ key, slot: i + 1, line: f.lines.find((l) => l.key === key) })).filter((x) => x.line && (x.line.points || []).length > 1);
+      const make = (field) => pick.map((x) => ({ name: FORWARD_NAMES[x.key], seed: 100, slot: x.slot, points: x.line[field] }));
+      out.push(card('실제 계좌와 가상계좌', `${f.base.slice(2)} 종가 = 0% · ${fmtNum(f.days)}거래일째`,
+        early ? el('div', { class: 'chart-note', text: `아직 판단하기 이릅니다. 약 1년(${fmtNum(f.need)}거래일)은 지나야 우연과 규칙 차이를 가릴 수 있습니다` }) : null,
+        box, el('div', { class: 'chart-note', text: '가장 높았던 때보다 얼마나 내려왔나' }), fall));
+      queueMicrotask(() => {
+        multiChart(box, make('points'), { label: '실제 계좌와 가상계좌 수익률', note: `${f.base.slice(5)} 종가 = 0%` });
+        multiChart(fall, make('fall'), { height: 150, legend: false, label: '실제 계좌와 가상계좌 하락' });
+      });
+      out.push(card('숫자로 비교', `${f.base.slice(5)} ~ ${String(f.last || '').slice(5)}`, dense([
+        { label: '계좌', lead: true, cell: (r) => FORWARD_NAMES[r.key] || r.key },
+        { label: '수익률', right: true, tone: (r) => cls(r.ret), cell: (r) => fmtPct(r.ret, 1) },
+        { label: '최대 하락', right: true, cell: (r) => fmtPct(Math.abs(r.mdd), 1) },
+        { label: '실제 계좌가', right: true, cell: (r) => (isNum(r.gap) ? gapText(r.gap, '') : NONE) },
+      ], rows)));
+    } else out.push(card('실제 계좌와 가상계좌', '', empty('비교할 자료가 아직 부족합니다')));
+    const kr = (f.fills || {}).kr, us = (f.fills || {}).us;
+    if (kr && kr.close) {
+      const line = (name, part, assume) => ({ name, n: part.n, mean: part.mean, se: part.se, assume });
+      const facts = [line('국내 · 15:18에 본 값보다', kr.est.all, kr.assume), line('국내 · 그날 종가보다', kr.close.all, kr.assume)];
+      if (us && us.open) facts.push(line(`미국 · 그날 시가보다`, us.open.all, us.assume));
+      const verdict = (r) => (!r.n ? '기록 없음' : r.n < 20 || !isNum(r.se) ? '건수가 적어 아직 모름' : r.se > r.assume / 2 ? '들쭉날쭉해 아직 모름' : r.mean - 2 * r.se > r.assume ? '가정보다 나쁨' : r.mean + 2 * r.se <= r.assume ? '가정 안' : '가정과 비슷');
+      out.push(card('체결 차이', '본 값과 실제로 사고판 값', dense([
+        { label: '무엇과 비교', lead: true, cell: (r) => r.name },
+        { label: '건수', right: true, cell: (r) => `${fmtNum(r.n)}건` },
+        { label: '평균', right: true, cell: (r) => badText(r.mean) },
+        { label: '오차', right: true, cell: (r) => (isNum(r.se) ? `±${fmtNum(2 * r.se, 2)}%p` : NONE) },
+        { label: '백테스트 가정', right: true, cell: (r) => `${fmtNum(r.assume, 2)}% 불리` },
+        { label: '판단', cell: verdict },
+      ], facts), el('div', { class: 'chart-note', text: '불리 = 비싸게 샀거나 싸게 팔았다는 뜻입니다. 백테스트는 살 때마다, 팔 때마다 이만큼 손해 본다고 보고 계산했습니다' })));
+      if ((kr.recent || []).length) out.push(fold('forward-fills', card('국내 최근 체결', `${kr.recent.length}건`, dense([
+        { label: '날짜', lead: true, cell: (r) => String(r.date || '').slice(5) },
+        { label: '종목', cell: (r) => el('span', { class: 'sym', text: r.name || r.symbol }) },
+        { label: '구분', cell: (r) => (r.side === 'BUY' ? '매수' : '매도') },
+        { label: '15:18에 본 값', right: true, cell: (r) => (isNum(r.est) ? fmtPrice(r.est, 'KR') : NONE) },
+        { label: '체결가', right: true, cell: (r) => fmtPrice(r.fill, 'KR') },
+        { label: '그날 종가', right: true, cell: (r) => (isNum(r.close) ? fmtPrice(r.close, 'KR') : NONE) },
+        { label: '본 값보다', right: true, cell: (r) => badText(r.by_est) },
+        { label: '종가보다', right: true, cell: (r) => badText(r.by_close) },
+      ], kr.recent))));
+    }
+    out.push(fold('forward-help', card('읽는 법', '왜 11-24부터인가', el('div', { class: 'note' },
+      el('p', { text: '가상계좌의 11-24까지 수익률은 지난 자료로 한꺼번에 계산해 채운 값입니다. 그 뒤로는 매일 실제로 돌렸기 때문에, 규칙이 앞으로도 통하는지는 11-25부터의 성적만 봐야 합니다.' }),
+      el('p', { text: '같은 규칙 가상계좌는 1,000만원이라 9종목을 고루 사지만, 실제 계좌는 돈이 적어 비싼 주식을 못 사거나 한 주만 살 때가 있습니다. 산 날이 달라 담은 종목도 조금 다릅니다. 그래서 짧은 기간에는 몇 %p씩 벌어질 수 있습니다.' }),
+      el('p', { text: '12-16 전의 같은 규칙 가상계좌는 12월 초까지 쓰던 규칙으로 돌았습니다. 미국은 같은 규칙으로 돌리는 가상계좌가 없어 체결 차이만 봅니다.' }),
+      el('p', { class: 'muted', text: '15:18에 본 값은 12-30부터 빠짐없이 기록합니다. 그 전은 로그에 남아 있던 것만 옮겼습니다.' })))));
+    return out;
+  }
   function renderPaper(d) {
     const p = d.paper;
     if (!p || !(p.accounts || []).length) return [missing('가상투자')];
+    const views = el('div', { class: 'chips view-switch', role: 'group', 'aria-label': '가상투자 보기' });
+    for (const [key, name] of [['forward', '실제 계좌와 비교'], ['accounts', '가상계좌 자세히']]) {
+      put(views, el('button', { type: 'button', text: name, 'aria-pressed': String((S.paperView === 'accounts' || !d.forward ? 'accounts' : 'forward') === key),
+        disabled: key === 'forward' && !d.forward, onClick: () => { S.paperView = key; render(true); } }));
+    }
+    if (d.forward && S.paperView !== 'accounts') return [views, ...renderForward(d)];
     // [12-17 W5] 지금 실계좌 규칙(새 규칙 · 지금 규칙) 계좌를 먼저, 옛 규칙(기존점수 · 혼합1 6-1) 계좌는 접어서 아래에
     const age = (a) => (/새 규칙/.test(a.label || '') ? 0 : /지금 규칙/.test(a.label || '') ? 1 : 2);
     const accts = p.accounts.slice().sort((a, b) => age(a) - age(b));
-    const out = [];
+    const out = [views];
     const pick = accts.find((a) => a.key === S.paperPick) || accts[0];
     const fm = (a, v) => fmtMoney(v, a.currency);
     const nowAccts = accts.filter((a) => age(a) < 2), oldAccts = accts.filter((a) => age(a) === 2);
