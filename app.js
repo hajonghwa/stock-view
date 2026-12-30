@@ -2589,7 +2589,7 @@
 
   // ------------------------------------------------------------------ 화면: 가상투자
   // [12-28] 계좌 이름을 뜻이 보이게(장부 이름은 그대로). 실계좌 규칙이 바뀐 순서: 11월까지 → 12-01 → 12-16(지금)
-  const PAPER_NAMES = { KR52_10M: '봇과 같은 규칙', KRABG_10M: '12월 초까지 쓰던 규칙', KRNOW_10M: '11월까지 쓰던 규칙', KRMA_10M: '시험: 운용사가 많이 가진 저평가 종목 먼저' };
+  const PAPER_NAMES = { KR52_10M: '봇과 같은 규칙', KR35_10M: '시험: 100일선·35일 둘 다 깨지면 매도', KRABG_10M: '12월 초까지 쓰던 규칙', KRNOW_10M: '11월까지 쓰던 규칙', KRMA_10M: '시험: 운용사가 많이 가진 저평가 종목 먼저' };
   const seedText = (a) => (a.currency === 'USD' ? `$${fmtNum(a.seed, 0)}` : a.seed >= 1e8 ? `${fmtNum(a.seed / 1e8, 1, 0)}억원` : `${fmtNum(a.seed / 1e4, 0)}만원`);
   const paperName = (a) => (PAPER_NAMES[a.key] || String(a.label || '').replace(/ [\d,]+(만|억)?원$| \$[\d,]+$/, '').replace('기존점수', '옛 점수 규칙').replace('혼합1(6-1)', '6개월 상승률 규칙'));
   const paperLabel = (a) => `${paperName(a)} · ${seedText(a)}`;
@@ -2655,6 +2655,7 @@
       el('p', { text: '가상계좌의 11-24까지 수익률은 지난 자료로 한꺼번에 계산해 채운 값입니다. 그 뒤로는 매일 실제로 돌렸기 때문에, 규칙이 앞으로도 통하는지는 11-25부터의 성적만 봐야 합니다.' }),
       el('p', { text: '같은 규칙 가상계좌는 1,000만원이라 9종목을 고루 사지만, 실제 계좌는 돈이 적어 비싼 주식을 못 사거나 한 주만 살 때가 있습니다. 산 날이 달라 담은 종목도 조금 다릅니다. 그래서 짧은 기간에는 몇 %p씩 벌어질 수 있습니다.' }),
       el('p', { text: '12-16 전의 같은 규칙 가상계좌는 12월 초까지 쓰던 규칙으로 돌았습니다. 미국은 같은 규칙으로 돌리는 가상계좌가 없어 체결 차이만 봅니다.' }),
+      el('p', { text: '100일선·35일 시험 계좌는 100일선 아래로 내려가고 최근 35거래일 수익률도 0% 이하일 때만 팝니다. 12-30까지는 봇과 같은 규칙 계좌를 그대로 복사했으니, 2027-01-04부터 벌어지는 차이만 보면 됩니다.' }),
       el('p', { class: 'muted', text: '15:18에 본 값은 12-30부터 빠짐없이 기록합니다. 그 전은 로그에 남아 있던 것만 옮겼습니다.' })))));
     return out;
   }
@@ -2688,10 +2689,11 @@
       nowAccts.length && oldAccts.length ? el('details', { class: 'minor-more', 'data-fold': 'paper-old' },
         el('summary', { text: `지금은 안 쓰는 규칙 계좌 ${oldAccts.length}개` }), acctTable(oldAccts)) : null));
 
-    // [12-23] 지금 규칙 계좌끼리 한 그래프로 비교(시작 자본 대비 %). 색은 계좌 이름 순서로 고정.
-    const slots = nowAccts.map((a) => a.key).sort();
+    // [12-23] 지금 규칙 계좌끼리 한 그래프로 비교(시작 자본 대비 %). 색은 계좌마다 고정.
+    // [12-30] 계좌가 5개가 됨. 구분되는 색이 4개뿐이라 '12월 초까지 쓰던 규칙'은 위 표에만 둡니다(그 자리 = 새 시험 계좌).
+    const slots = ['KR52_10M', 'KR35_10M', 'KRMA_10M', 'KRNOW_10M'];
     const shortName = paperName;
-    const cmp = nowAccts.filter((a) => (a.equity || []).length > 1 && slots.indexOf(a.key) < 4)
+    const cmp = nowAccts.filter((a) => (a.equity || []).length > 1 && slots.includes(a.key))
       .map((a) => ({ name: shortName(a), seed: a.seed, slot: slots.indexOf(a.key) + 1, points: a.equity.filter((p) => Array.isArray(p) && isNum(p[1])) })).filter((s) => s.points.length > 1);
     if (cmp.length > 1) {
       const box = el('div', { class: 'chart' });
