@@ -1742,13 +1742,14 @@
             buy.length ? el('details', { class: 'minor-more', 'data-fold': 'nc-blocked' }, el('summary', { text: `코스피가 회복하면 살 종목 ${buy.length}` }), names(buy, (r) => r.name)) : null)
             : block('살 종목', buy, (r) => r.name, '없음')),
         (kr.near || []).length ? el('div', { class: 'chart-note', text: `팔 기준에 가까움: ${kr.near.map((r) => `${r.name}(${easy(r.why)})`).join(', ')}` }) : null,
-        el('div', { class: 'chart-note', text: `${mmdd(kr.day)} 종가로 미리 계산 · 그날 가격에 따라 바뀝니다${kr.sure === false ? ' · 휴장일이면 다음 거래일' : ''}` }));
+        el('div', { class: 'chart-note', text: `${mmdd(kr.day)} ${kr.price === '채점 때 가격' ? '14:40 무렵 가격으로' : '종가로'} 미리 계산 · 그날 가격에 따라 바뀝니다${kr.sure === false ? ' · 휴장일이면 다음 거래일' : ''}` }));
     }
     if (us) {
       parts.push(el('div', { class: 'nc-head' }, el('b', { text: `미국 ${dayText(us.on)} 밤` }), chip('매달 점검', 'idx')),
         el('div', { class: 'nc-grid' },
-          block('팔 종목', (us.sell || []).map((r) => ({ ...r, note: easy(r.why) })), (r) => r.symbol, '없음'),
-          block('살 종목', (us.buy || []).map((r) => ({ ...r, note: `${fmtNum(r.rank)}위 · ${r.name}` })), (r) => r.symbol, '없음')),
+          block('팔 종목', (us.sell || []).map((r) => ({ ...r, note: easy(r.why) + (isNum(r.usd) ? ` · 약 ${fmtUsd(r.usd)}` : '') })), (r) => r.symbol, '없음'),
+          block('살 종목', (us.buy || []).map((r) => ({ ...r, note: `${fmtNum(r.rank)}위 · ${r.name}${isNum(r.usd) ? (r.usd >= 1 ? ` · 약 ${fmtUsd(r.usd)}` : ' · 이번엔 돈이 모자람') : ''}` })), (r) => r.symbol, '없음')),
+        isNum(us.share) && isNum(us.target) ? el('div', { class: 'chart-note', text: `주식 비중 지금 ${fmtPct(us.share, 1)} · 목표 ${fmtPct(us.target, 0)} · 목표만큼 차 있으면 판 돈만큼만 삽니다` }) : null,
         el('div', { class: 'chart-note', text: us.ahead ? `순위는 점검 날 기준 · 나머지 조건은 ${mmdd(us.day)} 종가로 미리 계산` : `${mmdd(us.day)} 종가로 미리 계산 · 그날 순위에 따라 바뀝니다` }));
     }
     const first = kr || us;
@@ -1762,12 +1763,20 @@
   function recheckCard(d) {
     const r = d.recheck;
     if (!r) return null;
-    const rows = r.rows || [], bad = rows.length && !rows[0].ok;
+    const rows = r.rows || [], own = ((d.self_check || {}).rows || [])[0], bad = (rows.length && !rows[0].ok) || (own && !own.ok);
     const row = (x) => el('div', { class: 'rc-row' }, el('div', {}, chip(x.ok ? '맞음' : '확인 필요', x.ok ? 'cash' : 'warn'), ' ', el('span', { text: againText(x.line) })),
       (x.problems || []).length || (x.moved || []).length ? el('ul', {}, (x.problems || []).map((t) => el('li', { class: 'bad', text: againText(t) })), (x.moved || []).map((t) => el('li', { class: 'muted', text: `참고: ${againText(t)}` }))) : null);
     return card('어제 매매가 맞았는지 확인', rows.length ? (bad ? '확인 필요' : '이상 없음') : '화~토 아침',
       rows.length ? rows.slice(0, 2).map(row) : empty('아직 결과가 없습니다 · 화~토 아침 8시 5분 뒤에 나옵니다'),
-      rows.length > 2 ? el('details', { class: 'minor-more', 'data-fold': 'rc-more' }, el('summary', { text: `지난 결과 ${rows.length - 2}개` }), rows.slice(2).map(row)) : null);
+      rows.length > 2 ? el('details', { class: 'minor-more', 'data-fold': 'rc-more' }, el('summary', { text: `지난 결과 ${rows.length - 2}개` }), rows.slice(2).map(row)) : null,
+      selfLine(d));
+  }
+  // [12-31] 매일 저녁 자체 점검(self_check.py): 봇이 남긴 값끼리 맞는지. 마지막 결과 한 줄 · 어긋난 것만 아래에.
+  function selfLine(d) {
+    const h = ((d.self_check || {}).rows || [])[0];
+    if (!h) return null;
+    return el('div', { class: 'rc-row' }, el('div', {}, chip(h.ok ? '맞음' : '확인 필요', h.ok ? 'cash' : 'warn'), ' ', el('span', { text: `저녁 자체 점검 ${dayText(h.day)} ${h.at} · ${h.line}` })),
+      (h.problems || []).length ? el('ul', {}, h.problems.map((t) => el('li', { class: 'bad', text: easy(t) }))) : null);
   }
   // 전체 자산을 계좌별로 나눈 막대(글자 줄과 같은 순서)
   function assetBar(parts, grand) {
