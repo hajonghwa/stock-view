@@ -1778,6 +1778,25 @@
     return el('div', { class: 'rc-row' }, el('div', {}, chip(h.ok ? '맞음' : '확인 필요', h.ok ? 'cash' : 'warn'), ' ', el('span', { text: `저녁 자체 점검 ${dayText(h.day)} ${h.at} · ${h.line}` })),
       (h.problems || []).length ? el('ul', {}, h.problems.map((t) => el('li', { class: 'bad', text: easy(t) }))) : null);
   }
+  // [12-31 사용자 요청] 봇이 굴리는 돈의 투자 원금(넣은 돈 − 뺀 돈)과 원금 대비 손익(principal.py). keys 를 주면 그 시장만.
+  function principalCard(d, keys = ['kr', 'us']) {
+    const all = d.principal || {}, shown = keys.filter((k) => all[k]);
+    if (!shown.length) return null;
+    const NAME = { kr: '국내 봇', us: '미국 봇' }, money = (k, v) => (k === 'us' ? fmtUsd(v) : fmtWon(v));
+    const rows = shown.map((k) => ({ k, ...all[k] })), auto = rows.some((r) => r.by !== 'user');
+    const flows = rows.flatMap((r) => (r.flows || []).map((f) => ({ ...f, k: r.k }))).sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : 0));
+    return card('투자 원금', rows.map((r) => `${NAME[r.k]} ${fmtPct(r.rate, 1)}`).join(' · '),
+      dense([
+        { label: '구분', lead: true, cell: (r) => NAME[r.k] },
+        { label: '넣은 돈', right: true, cell: (r) => money(r.k, r.amount) },
+        { label: '지금', right: true, cell: (r) => money(r.k, r.asset) },
+        { label: '손익', right: true, tone: (r) => cls(r.pnl), cell: (r) => money(r.k, r.pnl) },
+      ], rows),
+      el('div', { class: 'note', text: `${rows.map((r) => `${NAME[r.k]} ${String(r.day || '').slice(5)} 기준`).join(' · ')} · 직접 산 종목은 뺌${auto ? ' · 넣은 돈은 봇이 어림한 값이라 PC 프로그램에서 고칠 수 있습니다' : ''}` }),
+      flows.length ? el('details', { class: 'minor-more', 'data-fold': `principal-${shown.join('')}` }, el('summary', { text: `넣고 뺀 돈 ${flows.length}건` }),
+        flows.slice(0, 30).map((f) => el('div', { class: 'rc-row' }, el('span', { class: 'muted num', text: `${String(f.day).slice(2)} ` }), `${NAME[f.k]} `,
+          el('b', { class: 'num', text: `${f.amount > 0 ? '넣음' : '뺌'} ${money(f.k, Math.abs(f.amount))}` })))) : null);
+  }
   // 전체 자산을 계좌별로 나눈 막대(글자 줄과 같은 순서)
   function assetBar(parts, grand) {
     return el('div', { class: 'asset-bar', role: 'img', 'aria-label': parts.map((p) => `${p.label} ${fmtPct((p.krw / grand) * 100, 0)}`).join(' · ') },
@@ -1813,6 +1832,8 @@
       (d.rules || {}).kr_h1 ? krMarketLine(d.kr_h1, (d.rank_now || {}).kr) : null,
       d.status && d.status.us_status ? el('div', { class: 'muted', style: 'font-size:13px;margin:4px 0 6px', text: `미국 자동매매: ${usStatus(d.status.us_status)}` }) : null);
     out.push(hero);
+    const moneyBox = principalCard(d);
+    if (moneyBox) out.push(moneyBox);
     const nextBox = nextCheckCard(d, ['KR', 'US']);
     if (nextBox && S.width < 1040) out.push(nextBox);         // 휴대폰은 자산 바로 아래 · 넓은 화면은 오른쪽 맨 위
     const trends = homeTrends(d);
