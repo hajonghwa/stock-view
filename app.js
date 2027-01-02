@@ -19,7 +19,8 @@
     tradeLimit: 60, busy: false, width: 0,
     pick: null,          // 'KR:005930' - 고른 종목
     sub: 'chart',        // 차트 아래 탭: chart | rule | trade | data
-    assetMode: 'bot', assetPeriod: 'all', usAssetMode: 'bot',     // [11-03] 미국 '봇 vs S&P500'
+    assetMode: 'bot', usAssetMode: 'bot',     // [11-03] 미국 '봇 vs S&P500'
+    zoom: {},                                 // [01-02] 그래프마다 보이는 구간(확대·축소)
     perfScope: 'now',    // [11-03] 성과 탭: 'now' 지금 규칙만 · 'all' 전체
     mapScope: 'all', mapColor: 'day', mapGroup: 'sector',   // [10-16] 홈 히트맵: 범위·색·묶음
     mapOwner: 'bot',     // [12-26] 히트맵 대상: 'bot' 봇이 산 종목 · 'all' 직접 산 종목까지
@@ -497,14 +498,14 @@
     return Math.max(280, Math.floor(host.clientWidth || (S.width - 64) || 600));
   }
   // [12-23 전문 차트] 오른쪽 가격 축 · 월 눈금 · 끝값 딱지 · 십자선(축에 값·날짜) · 위쪽 값 줄. 손익(zero)은 0 위 빨강 · 아래 파랑.
-  function lineChart(host, points, { currency, height = 220, area = true, zero = false, kind = 'series', label = '' } = {}) {
+  function lineChart(host, points, { currency, height = 220, area = true, zero = false, kind = 'series', label = '', fit = false } = {}) {
     host.replaceChildren();
     const pts = points.filter((p) => isNum(p.y));
     if (pts.length < 2) { host.append(empty('그래프를 그릴 자료가 아직 부족합니다')); return; }
     const W = chartWidth(host), H = height, L = 6, R = 58, T = 10, B = 22;
     const ys = pts.map((p) => p.y);
     let min = Math.min(...ys), max = Math.max(...ys);
-    if (zero) { min = Math.min(0, min); max = Math.max(0, max); }
+    if (zero && !fit) { min = Math.min(0, min); max = Math.max(0, max); }
     const ticks = niceTicks(min, max);
     min = ticks[0]; max = ticks[ticks.length - 1];
     const last = pts.length - 1;
@@ -514,7 +515,7 @@
     const box = { W, H, L, R, T, B };
     plotGrid(root, box, ticks.map((t) => ({ y: y(t), text: fmtCompact(t, currency, step) || '0', base: zero && t === 0 })), dateTicks(pts.map((p) => String(p.x)), W - L - R).map((t) => ({ x: x(t.i), text: t.text })), y(pts[last].y));
     const d = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join('');
-    const base = zero ? y(0) : H - B, fillD = `${d}L${x(last).toFixed(1)},${base}L${L},${base}Z`;
+    const base = zero ? Math.max(T, Math.min(H - B, y(0))) : H - B, fillD = `${d}L${x(last).toFixed(1)},${base}L${L},${base}Z`;
     const id = chartId();
     if (zero && kind !== 'dd') {
       // 0 기준으로 색을 나눕니다(위 = 이익 빨강 · 아래 = 손실 파랑)
@@ -810,11 +811,25 @@
     return data.map((p) => ({ date: p.date, bot: p.bot / base.bot * 100, kospi: p.kospi / base.kospi * 100,
       ...(rule === base && isNum(p.rule) ? { rule: p.rule / base.rule * 100 } : {}) }));
   }
+  // [01-02 사용자 요청] 가동 첫 기록(첫날)부터 쌓인 수익률(첫날 = 100) + 그날 하루 수익률(db·dk, %). 확대해도 값은 첫날 기준 그대로입니다.
+  function cumulative(points) {
+    return rebase(points).map((p, i, all) => ({ ...p, ...(i ? { db: (p.bot / all[i - 1].bot - 1) * 100, dk: (p.kospi / all[i - 1].kospi - 1) * 100 } : {}) }));
+  }
+  // 가동 뒤 가장 높았던 때보다 얼마나 내려왔나(%) — 해가 바뀌어도 새로 세지 않음
+  function launchDrawdown(points) {
+    let bot = 0, kospi = 0;
+    return comparePoints(points).map((p) => {
+      bot = Math.max(bot, p.bot); kospi = Math.max(kospi, p.kospi);
+      return { date: p.date, bot: (p.bot / bot - 1) * 100, kospi: (p.kospi / kospi - 1) * 100 };
+    });
+  }
   function yearDrawdown(points) {
-    let year = '', botPeak = 0, kospiPeak = 0;
+    // [01-02] 새해 첫날은 지난해 마지막 값을 기준으로 셉니다(수익률은 −5%인데 최대 하락은 2%로 나오지 않게).
+    let year = '', botPeak = 0, kospiPeak = 0, before = null;
     return comparePoints(points).map((p) => {
       const next = p.date.slice(0, 4);
-      if (next !== year) { year = next; botPeak = p.bot; kospiPeak = p.kospi; }
+      if (next !== year) { year = next; botPeak = (before || p).bot; kospiPeak = (before || p).kospi; }
+      before = p;
       botPeak = Math.max(botPeak, p.bot); kospiPeak = Math.max(kospiPeak, p.kospi);
       return { date: p.date, bot: (p.bot / botPeak - 1) * 100, kospi: (p.kospi / kospiPeak - 1) * 100 };
     });
@@ -833,6 +848,12 @@
     });
     return out;
   }
+  // 표 맨 위 줄: 가동일부터 누적
+  function totalCompare(points) {
+    const data = comparePoints(points), dd = launchDrawdown(data), last = data[data.length - 1];
+    const bot = (last.bot / data[0].bot - 1) * 100, kospi = (last.kospi / data[0].kospi - 1) * 100;
+    return { year: '처음부터 누적', bot, kospi, gap: bot - kospi, botDD: Math.min(...dd.map((p) => p.bot)), kospiDD: Math.min(...dd.map((p) => p.kospi)), first: data[0].date, last: last.date };
+  }
   function yearlyCompare(points) {
     const data = comparePoints(points), dd = yearDrawdown(data), years = [...new Set(data.map((p) => p.date.slice(0, 4)))];
     return years.map((year) => {
@@ -846,7 +867,6 @@
     });
   }
   function compareCutoff(end, period) {
-    if (period === 'year') return `${end.slice(0, 4)}-01-01`;
     const date = new Date(`${end}T00:00:00Z`), day = date.getUTCDate();
     date.setUTCDate(1);
     date.setUTCMonth(date.getUTCMonth() - (period === '3m' ? 3 : 1));
@@ -854,24 +874,185 @@
     date.setUTCDate(Math.min(day, lastDay));
     return date.toISOString().slice(0, 10);
   }
-  function compareWindow(points, period) {
-    const data = comparePoints(points);
-    if (!data.length || period === 'all') return data;
-    const cutoff = compareCutoff(data[data.length - 1].date, period);
-    return data.filter((p) => p.date >= cutoff);
+  // ------------------------------------------------------------------ [01-02 사용자 요청] 가동일부터 누적 그래프 · 확대와 축소
+  // 보이는 구간을 S.zoom[key] 에 날짜로 기억합니다(5분마다 새 자료가 와도 그대로).
+  //   { preset: 'all' | '3m' | '1m' } 또는 { from, to }(날짜 · 비어 있으면 첫날/마지막 날을 계속 따라감)
+  const ZOOM_MIN = 5;
+  const coarse = () => typeof window === 'object' && !!window.matchMedia && (window.matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints > 0 && window.innerWidth < 700));      // 손가락으로 쓰는 기기
+  function zoomClamp(n, a, b) {
+    const len = Math.max(Math.min(ZOOM_MIN, n) - 1, Math.min(n - 1, Math.round(b - a)));
+    const from = Math.max(0, Math.min(n - 1 - len, Math.round(a)));
+    return [from, from + len];
   }
-  function compareChart(host, points, flags, drawdown = false, idx = '코스피', height = 230) {
+  function zoomRange(days, span) {
+    const n = days.length, s = span || {};
+    if (s.preset === '1m' || s.preset === '3m') {
+      const first = days.findIndex((d) => d >= compareCutoff(days[n - 1], s.preset));
+      return zoomClamp(n, first < 0 ? 0 : first, n - 1);
+    }
+    let a = s.from ? days.findIndex((d) => d >= s.from) : 0, b = s.to ? days.length - 1 : n - 1;
+    if (s.to) while (b > 0 && days[b] > s.to) b -= 1;
+    if (a < 0) a = n - 1;
+    return zoomClamp(n, Math.min(a, b), b);
+  }
+  function zoomKeep(days, a, b) {
+    if (a === 0 && b === days.length - 1) return { preset: 'all' };
+    return { from: a === 0 ? '' : days[a], to: b === days.length - 1 ? '' : days[b] };
+  }
+  // times 배로 넓히거나(>1) 좁힘(<1). pivot = 제자리에 둘 지점(0 왼쪽 끝 ~ 1 오른쪽 끝)
+  function zoomBy(n, a, b, times, pivot = 1) {
+    let len = (b - a) * times;
+    if (Math.round(len) === b - a) len = b - a + (times < 1 ? -1 : 1);       // 적어도 하루는 바뀌게
+    const at = a + (b - a) * pivot;
+    return zoomClamp(n, at - len * pivot, at - len * pivot + len);
+  }
+  // days = 날짜 목록, draw(a, b, whole) = 그 구간을 그림, mini = 아래 작은 전체 그래프의 선들 [[값…], class]
+  function zoomable(key, days, draw, mini) {
+    const n = days.length, L = 6, R = 58;
+    const host = el('div', { class: 'zoom-host' }), nav = el('div', { class: 'zoom-nav', tabindex: '0', role: 'group',
+      'aria-label': '보이는 기간. 왼쪽·오른쪽 화살표로 옮기고 더하기·빼기로 확대·축소, Home 으로 전체' });
+    const bar = el('div', { class: 'zoom-bar' });
+    let [a, b] = zoomRange(days, S.zoom[key]), queued = false;
+    const whole = () => a === 0 && b === n - 1;
+    const repaint = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; paint(); }); };
+    const move = (from, to) => {
+      const [x, y] = zoomClamp(n, from, to);
+      if (x === a && y === b) return;
+      a = x; b = y; S.zoom[key] = zoomKeep(days, a, b); repaint();
+    };
+    const by = (times, pivot = b === n - 1 ? 1 : 0.5) => move(...zoomBy(n, a, b, times, pivot));      // 마지막 날이 보이면 그날을 붙잡고
+    const pick = (preset) => { S.zoom[key] = { preset }; [a, b] = zoomRange(days, S.zoom[key]); repaint(); };
+    const button = (text, attrs, fn) => el('button', { type: 'button', text, ...attrs, onClick: fn });
+    const presets = [['all', '처음부터 전체'], ['3m', '3개월'], ['1m', '1개월']].map(([name, text]) => [name, button(text, {}, () => pick(name))]);
+    const plus = button('＋', { class: 'zoom-step', 'aria-label': '확대', title: '확대' }, () => by(0.6));
+    const minus = button('－', { class: 'zoom-step', 'aria-label': '축소', title: '축소' }, () => by(1 / 0.6));
+    put(bar, el('div', { class: 'chips asset-controls', role: 'group', 'aria-label': '그래프 기간' }, presets.map(([, node]) => node)),
+      el('div', { class: 'chips asset-controls', role: 'group', 'aria-label': '확대와 축소' }, minus, plus),
+      el('span', { class: 'muted zoom-hint', text: coarse() ? '두 손가락으로 벌리면 확대 · 아래 막대를 끌면 이동' : '마우스 휠 = 확대·축소 · 끌기 = 이동 · 두 번 누르기 = 전체' }));
+    const frac = (clientX, box) => Math.max(0, Math.min(1, ((clientX - box.left) * (box.width ? chartWidth(host) / box.width : 1) - L) / (chartWidth(host) - L - R)));
+    function paint() {
+      draw(a, b, whole());
+      const span = S.zoom[key] || { preset: 'all' };
+      for (const [name, node] of presets) {
+        const has = name === 'all' || days[0] <= compareCutoff(days[n - 1], name);
+        node.disabled = !has;
+        node.setAttribute('aria-pressed', String(span.preset === name || (name === 'all' && whole())));
+      }
+      plus.disabled = b - a <= Math.min(ZOOM_MIN, n) - 1; minus.disabled = whole();
+      host.classList.toggle('zoomed', !whole());
+      paintNav();
+    }
+    // 아래 막대: 전체 기간의 작은 그래프 + 지금 보이는 창(양쪽 손잡이로 늘이고 줄이고, 가운데를 끌어 옮김)
+    const NH = 40;
+    const nx = (i) => L + (i * (chartWidth(nav) - L - R)) / (n - 1);
+    function paintNav() {
+      const W = chartWidth(nav), root = svg('svg', { viewBox: `0 0 ${W} ${NH}`, 'aria-hidden': 'true' });
+      const all = mini.flatMap(([values]) => values.filter(isNum)), lo = Math.min(...all), hi = Math.max(...all);
+      const ny = (v) => 4 + ((hi - v) * (NH - 8)) / (hi - lo || 1);
+      for (const [values, klass] of mini) {
+        root.append(svg('path', { class: klass, d: values.map((v, i) => [v, i]).filter(([v]) => isNum(v)).map(([v, i], k) => `${k ? 'L' : 'M'}${nx(i).toFixed(1)},${ny(v).toFixed(1)}`).join('') }));
+      }
+      const x0 = nx(a), x1 = nx(b);
+      root.append(svg('rect', { x: L, y: 0, width: Math.max(0, x0 - L), height: NH, class: 'zn-off' }), svg('rect', { x: x1, y: 0, width: Math.max(0, W - R - x1), height: NH, class: 'zn-off' }),
+        svg('rect', { x: x0, y: 0.5, width: Math.max(1, x1 - x0), height: NH - 1, class: 'zn-win' }));
+      for (const x of [x0, x1]) root.append(svg('rect', { x: x - 4, y: 8, width: 8, height: NH - 16, rx: 3, class: 'zn-grip' }), svg('line', { x1: x, x2: x, y1: 15, y2: NH - 15, class: 'zn-line' }));
+      nav.replaceChildren(root);
+    }
+    let grab = null;
+    nav.addEventListener('pointerdown', (ev) => {
+      if (ev.button) return;
+      const box = nav.getBoundingClientRect(), px = ev.clientX - box.left, x0 = nx(a), x1 = nx(b), reach = ev.pointerType === 'touch' ? 22 : 9;
+      const nearL = Math.abs(px - x0), nearR = Math.abs(px - x1);
+      const part = Math.min(nearL, nearR) <= reach ? (nearL < nearR || (nearL === nearR && px < x0) ? 'from' : 'to') : 'move';
+      const at = frac(ev.clientX, box) * (n - 1);
+      if (part === 'move' && (at < a || at > b)) move(at - (b - a) / 2, at + (b - a) / 2);      // 창 밖을 누르면 그곳으로
+      grab = { part, at, a, b };
+      nav.setPointerCapture(ev.pointerId); nav.focus({ preventScroll: true }); ev.preventDefault();
+    });
+    nav.addEventListener('pointermove', (ev) => {
+      if (!grab) return;
+      const at = frac(ev.clientX, nav.getBoundingClientRect()) * (n - 1), least = Math.min(ZOOM_MIN, n) - 1;
+      if (grab.part === 'from') move(Math.min(at, grab.b - least), grab.b);
+      else if (grab.part === 'to') move(grab.a, Math.max(at, grab.a + least));
+      else move(grab.a + at - grab.at, grab.b + at - grab.at);
+    });
+    for (const name of ['pointerup', 'pointercancel']) nav.addEventListener(name, () => { grab = null; });
+    nav.addEventListener('dblclick', () => pick('all'));
+    nav.addEventListener('keydown', (ev) => {
+      const step = Math.max(1, Math.round((b - a) / 5));
+      const act = { ArrowLeft: () => move(a - step, b - step), ArrowRight: () => move(a + step, b + step), '+': () => by(0.6), '=': () => by(0.6), '-': () => by(1 / 0.6), Home: () => pick('all') }[ev.key];
+      if (act) { ev.preventDefault(); act(); }
+    });
+    // 그래프 위: 휠 확대·축소 · 마우스로 끌어 이동 · 두 손가락 확대. 페이지를 굴려 내려오다 그래프가 마우스 밑에 온 것은 확대로 보지 않습니다.
+    let moved = 0, drag = null, pinch = null, wheelX = 0;
+    const touches = new Map(), plot = () => host.querySelector('svg');
+    host.addEventListener('pointermove', (ev) => { if (ev.movementX || ev.movementY) moved = Date.now(); });
+    host.addEventListener('wheel', (ev) => {
+      const sv = plot();
+      if (!sv || ev.ctrlKey || moved <= (S.scrolledAt || 0) || Date.now() - (S.scrolledAt || 0) < 250) return;
+      const unit = ev.deltaMode === 1 ? 30 : ev.deltaMode === 2 ? 300 : 1, dx = ev.deltaX * unit, dy = ev.deltaY * unit;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        if (whole()) return;
+        ev.preventDefault(); wheelX += dx * (b - a) / 600;
+        const k = Math.trunc(wheelX); if (k) { wheelX -= k; move(a + k, b + k); }
+        return;
+      }
+      if (!dy || (dy > 0 && whole())) return;                     // 더 줄일 것이 없으면 페이지가 그대로 내려갑니다
+      ev.preventDefault();
+      by(Math.exp(Math.max(-120, Math.min(120, dy)) * 0.0022), frac(ev.clientX, sv.getBoundingClientRect()));
+    }, { passive: false });
+    const spread = () => { const [p, q] = [...touches.values()]; return { d: Math.max(24, Math.abs(p - q)), mid: (p + q) / 2 }; };
+    host.addEventListener('pointerdown', (ev) => {
+      if (!plot() || !ev.target.closest('svg')) return;
+      if (ev.pointerType === 'touch') {
+        touches.set(ev.pointerId, ev.clientX);
+        if (touches.size === 2) {
+          const s = spread(), f = frac(s.mid, plot().getBoundingClientRect());
+          pinch = { d: s.d, len: b - a, at: a + (b - a) * f };
+          for (const id of touches.keys()) { try { host.setPointerCapture(id); } catch (err) { /* 이미 뗀 손가락 */ } }
+        }
+      } else if (!ev.button && !whole()) {
+        drag = { x: ev.clientX, a, b, k: (b - a) / Math.max(1, plot().getBoundingClientRect().width * (1 - (L + R) / chartWidth(host))) };
+        host.setPointerCapture(ev.pointerId); host.classList.add('dragging');
+      }
+    });
+    host.addEventListener('pointermove', (ev) => {
+      if (touches.has(ev.pointerId)) touches.set(ev.pointerId, ev.clientX);
+      if (pinch && touches.size === 2) {
+        const s = spread(), f = frac(s.mid, plot().getBoundingClientRect()), len = Math.max(ZOOM_MIN - 1, Math.min(n - 1, pinch.len * pinch.d / s.d));
+        move(pinch.at - len * f, pinch.at - len * f + len);
+      } else if (drag) { const k = (drag.x - ev.clientX) * drag.k; move(drag.a + k, drag.b + k); }
+    });
+    for (const name of ['pointerup', 'pointercancel']) host.addEventListener(name, (ev) => { touches.delete(ev.pointerId); if (touches.size < 2) pinch = null; drag = null; host.classList.remove('dragging'); });
+    host.addEventListener('dblclick', () => { if (!whole()) pick('all'); });
+    queueMicrotask(paint);
+    return { bar, host, nav };
+  }
+  // 금액 그래프(계좌 총액 · 평가금액 · 더한 손익)를 확대·축소할 수 있게 감쌈. also(첫날, 끝날) = 같은 기간으로 다른 그래프도 다시 그릴 때
+  function zoomLine(key, points, opts, also = null) {
+    const pts = (points || []).filter((p) => p && isNum(p.y));
+    if (pts.length < 2) { if (also) queueMicrotask(() => also('', '9999')); return [empty('그래프를 그릴 자료가 아직 부족합니다')]; }
+    const box = el('div', { class: 'chart' });
+    const z = zoomable(key, pts.map((p) => String(p.x)), (a, b, whole) => {
+      lineChart(box, pts.slice(a, b + 1), { ...opts, fit: !whole });
+      if (also) also(String(pts[a].x), String(pts[b].x));
+    }, [[pts.map((p) => p.y), 'series']]);
+    put(z.host, box);
+    return [z.bar, z.host, z.nav];
+  }
+  // fit = 확대한 상태: 0%를 억지로 넣지 않고 보이는 값에 세로 축을 맞춤
+  function compareChart(host, points, flags, drawdown = false, idx = '코스피', height = 230, fit = false) {
     host.replaceChildren();
     if (points.length < 2) { host.append(empty('그래프를 그릴 자료가 아직 부족합니다')); return; }
     // [12-23 전문 차트] 첫날 = 0% 로 보고 오른쪽 축에 수익률(%)을 씁니다. 두 선 사이는 앞선 쪽 색으로 옅게 칠합니다.
     const W = chartWidth(host), H = drawdown ? 130 : height, L = 6, R = 58, T = 10, B = 22, zero = drawdown ? 0 : 100;
     const ruled = !drawdown && points.filter((p) => isNum(p.rule)).length > 1;
     const values = points.flatMap((p) => (ruled && isNum(p.rule) ? [p.bot, p.kospi, p.rule] : [p.bot, p.kospi]));
-    const ticks = niceTicks(Math.min(...values, zero), Math.max(...values, zero), drawdown ? 3 : 4);
+    const ticks = fit && !drawdown ? niceTicks(Math.min(...values), Math.max(...values), 4) : niceTicks(Math.min(...values, zero), Math.max(...values, zero), drawdown ? 3 : 4);
     const min = ticks[0], max = ticks[ticks.length - 1], last = points.length - 1, end = points[last];
     const x = (i) => L + i * (W - L - R) / last, y = (v) => T + (max - v) * (H - T - B) / (max - min || 1);
-    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': drawdown ? '그 해 안 최고 대비 하락' : `봇 vs ${idx} · 첫날 0%` });
-    const box = { W, H, L, R, T, B }, pct = (v, d = 0) => fmtPct(v - zero, d);
+    const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': drawdown ? '처음부터 최고 대비 하락' : `봇 vs ${idx} · 첫날 0%` });
+    const box = { W, H, L, R, T, B }, fine = ticks.length > 1 && ticks[1] - ticks[0] < 1 ? 1 : 0, pct = (v, d = fine) => fmtPct(v - zero, d);
     let tb = y(end.bot), tk = y(end.kospi);
     if (Math.abs(tb - tk) < 17) { const mid = (tb + tk) / 2, up = tb <= tk ? -8.5 : 8.5; tb = mid + up; tk = mid - up; }
     plotGrid(root, box, ticks.map((t) => ({ y: y(t), text: pct(t), base: t === zero })), dateTicks(points.map((p) => p.date), W - L - R).map((t) => ({ x: x(t.i), text: t.text })), tb, tk);
@@ -888,6 +1069,7 @@
     }
     if (ruled) root.append(svg('path', { d: points.map((p, i) => [p.rule, i]).filter(([v]) => isNum(v)).map(([v, i], k) => `${k ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(''), class: 'rule-series' }));
     root.append(svg('path', { d: line('kospi'), class: 'index-series' }), svg('path', { d: line('bot'), class: drawdown ? 'dd-line' : 'series' }));
+    if (!drawdown && fit && (W - L - R) / last >= 9) points.forEach((p, i) => root.append(svg('circle', { cx: x(i), cy: y(p.kospi), r: 2, class: 'day-dot index' }), svg('circle', { cx: x(i), cy: y(p.bot), r: 2.6, class: 'day-dot' })));      // 확대하면 하루하루 점으로
     points.forEach((p, i) => { if (flags[p.date]) root.append(svg('path', { d: `M${x(i).toFixed(1)},${H - B - 7}l4,7h-8Z`, class: 'flow-flag' })); });     // 예산 변경·입출금 날은 아래 축에 작은 세모
     axisTag(root, box, tk, pct(end.kospi, 1), 'index'); axisTag(root, box, tb, pct(end.bot, 1), drawdown ? 'down' : 'main');
     const cross = crossHair(root, box), read = el('div', { class: 'readout' });
@@ -896,7 +1078,8 @@
       read.replaceChildren();
       put(read, el('b', { text: p.date.slice(2) }), el('span', { class: `m ${drawdown ? 'kd' : 'kbot'}`, text: `봇 ${pct(p.bot, 1)}` }), el('span', { class: 'm kidx', text: `${idx} ${pct(p.kospi, 1)}` }),
         ruled && isNum(p.rule) ? el('span', { class: 'm krule', text: `같은 규칙 가상 ${pct(p.rule, 1)}` }) : null,
-        drawdown ? null : el('span', { text: `봇이 ${gapText(p.bot - p.kospi, '')}` }), flags[p.date] ? el('span', { class: 'flag-text', text: `▲ ${flags[p.date]}` }) : null);
+        drawdown ? null : el('span', { text: `봇이 ${gapText(p.bot - p.kospi, '')}` }),
+        !drawdown && isNum(p.db) ? el('span', { class: 'muted', text: `그날 봇 ${fmtPct(p.db, 1)} · ${idx} ${fmtPct(p.dk, 1)}` }) : null, flags[p.date] ? el('span', { class: 'flag-text', text: `▲ ${flags[p.date]}` }) : null);
     };
     say(last);
     trackPointer(root, box, (px, py) => {
@@ -925,52 +1108,50 @@
       }
       put(body, mode);
       if (S[o.mode] === 'account') {
-        const host = el('div', { class: 'chart' });
-        put(body, el('div', { class: 'chart-note', text: o.other.note }), host);
-        queueMicrotask(() => lineChart(host, o.other.points, { currency: o.other.currency, label: o.other.label2 }));
+        put(body, el('div', { class: 'chart-note', text: o.other.note }), ...zoomLine(`${o.mode}-account`, o.other.points, { currency: o.other.currency, label: o.other.label2 }));
         return;
       }
       if (data.length < 2) { put(body, empty('그래프를 그릴 자료가 아직 부족합니다')); return; }
-      const periods = el('div', { class: 'chips asset-controls', role: 'group', 'aria-label': '자산 차트 기간' });
-      const isAvailable = (key) => compareWindow(data, key).length > 1 &&
-        (key === 'year' || key === 'all' || data[0].date <= compareCutoff(data[data.length - 1].date, key));
-      if (!isAvailable(S.assetPeriod)) S.assetPeriod = 'all';
-      for (const [key, name] of [['1m', '1개월'], ['3m', '3개월'], ['year', '올해'], ['all', '전체']]) {
-        const available = isAvailable(key);
-        put(periods, el('button', { type: 'button', text: name, disabled: !available, 'aria-pressed': String(S.assetPeriod === key),
-          onClick: () => { S.assetPeriod = key; draw(); } }));
-      }
-      const visible = compareWindow(data, S.assetPeriod), normalized = rebase(visible), last = normalized[normalized.length - 1];
+      // [01-02 사용자 요청] 늘 가동 첫 기록부터 쌓인 수익률로 그리고, 확대·축소로 자세히 봅니다(확대해도 기준은 첫날 그대로).
+      const normalized = cumulative(data), last = normalized[normalized.length - 1], falls = launchDrawdown(data);
       const ruled = isNum(last.rule);
-      const falls = yearDrawdown(data).filter((p) => visible.some((v) => v.date === p.date));
-      const host = el('div', { class: 'chart' }), ddHost = el('div', { class: 'chart' });
-      put(body, periods, el('div', { class: 'compare-summary', text: `${visible[0].date.slice(5)} 이후 · 봇 ${fmtPct(last.bot - 100, 1)} · ${o.idx} ${fmtPct(last.kospi - 100, 1)} · 봇이 ${gapText(last.bot - last.kospi, '')}` }),
+      const host = el('div', { class: 'chart' }), ddHost = el('div', { class: 'chart' }), part = el('div', { class: 'compare-summary zoom-part' });
+      const zoom = zoomable(o.mode, normalized.map((p) => p.date), (a, b, whole) => {
+        const shown = normalized.slice(a, b + 1), p = shown[0], q = shown[shown.length - 1], bot = (q.bot / p.bot - 1) * 100, index = (q.kospi / p.kospi - 1) * 100;
+        part.replaceChildren();
+        put(part, whole ? null : el('b', { text: `보이는 기간만 ${p.date.slice(5)}~${q.date.slice(5)}` }), whole ? null : ` · 봇 ${fmtPct(bot, 1)} · ${o.idx} ${fmtPct(index, 1)} · 봇이 ${gapText(bot - index, '')}`);
+        part.hidden = whole;
+        compareChart(host, shown, flags, false, o.idx, 250, !whole); compareChart(ddHost, falls.slice(a, b + 1), {}, true, o.idx);
+      }, [[normalized.map((p) => p.kospi), 'index-series'], [normalized.map((p) => p.bot), 'series']]);
+      put(zoom.host, host);
+      put(body, zoom.bar, el('div', { class: 'compare-summary' }, el('b', { text: `${o.since || data[0].date}부터 누적` }), ` · 봇 ${fmtPct(last.bot - 100, 1)} · ${o.idx} ${fmtPct(last.kospi - 100, 1)} · 봇이 ${gapText(last.bot - last.kospi, '')}`),
         ruled ? el('div', { class: 'compare-summary', text: `같은 규칙 가상계좌 ${fmtPct(last.rule - 100, 1)} · 봇이 ${gapText(last.bot - last.rule, '')}` }) : null,
         o.note ? el('div', { class: 'chart-note', text: o.note }) : null,
         ruled && o.ruleNote ? el('div', { class: 'chart-note', text: o.ruleNote }) : null,
-        host, el('div', { class: 'legend compare-legend' }, el('span', { class: 'bot-value', text: '━ 봇' }), el('span', { class: 'index-value', text: `━ ${o.idx}` }),
+        zoom.host, zoom.nav, part, el('div', { class: 'legend compare-legend' }, el('span', { class: 'bot-value', text: '━ 봇' }), el('span', { class: 'index-value', text: `━ ${o.idx}` }),
           ruled ? el('span', { class: 'rule-value', text: '┅ 같은 규칙 가상계좌' }) : null,
           el('span', { class: 'muted', text: '첫날 = 0%' }), Object.keys(flags).length ? el('span', { class: 'muted', text: '▲ 돈을 넣거나 뺀 날' }) : null),
-        el('div', { class: 'chart-note', text: '가장 높았던 때보다 얼마나 내려왔나(해마다 새로 계산)' }), ddHost,
+        el('div', { class: 'chart-note', text: '처음부터 지금까지 가장 높았던 때보다 얼마나 내려왔나' }), ddHost,
         el('div', { class: 'yearly-compare' }, dense([
-          { label: '연도', lead: true, cell: (r) => r.year },
+          { label: '기간', lead: true, cell: (r) => (/^\d{4}$/.test(r.year) ? `${r.year}년` : r.year) },
           { label: '봇 수익률', right: true, cell: (r) => fmtPct(r.bot, 1) },
           { label: o.idx, right: true, cell: (r) => fmtPct(r.kospi, 1) },
           { label: '차이', right: true, cell: (r) => gapText(r.gap, '') },
           { label: '봇 최대 하락', right: true, cell: (r) => `${fmtPct(Math.abs(r.botDD), 1)} 하락` },
           { label: `${o.idx} 최대 하락`, right: true, cell: (r) => `${fmtPct(Math.abs(r.kospiDD), 1)} 하락` },
-        ], yearlyCompare(data))),
-        el('div', { class: 'chart-note', text: `기록 기간 ${data[0].date} ~ ${data[data.length - 1].date}` }));
-      queueMicrotask(() => { compareChart(host, normalized, flags, false, o.idx); compareChart(ddHost, falls, {}, true, o.idx); });
+        ], [totalCompare(data), ...yearlyCompare(data)])),
+        el('div', { class: 'chart-note', text: `기록 기간 ${data[0].date} ~ ${data[data.length - 1].date} · 연도 줄의 최대 하락은 그 해 안에서 계산` }));
     };
     draw();
     return article;
   }
   function assetCompareCard(kr) {
     const adjusted = (kr.vs_index || []).some((p) => p && 'flow' in p);
-    return compareCard({ title: '봇과 코스피 비교', points: kr.vs_index, idx: '코스피', mode: 'assetMode',
+    const first = (comparePoints(kr.vs_index)[0] || {}).date || '', ran = ((kr.equity || [])[0] || {}).date || '';
+    return compareCard({ title: '봇과 코스피 비교', points: kr.vs_index, idx: '코스피', mode: 'assetMode', since: first ? `봇 몫을 기록한 첫날(${first})` : null,
       sub: adjusted ? '넣고 뺀 돈은 빼고 계산' : '입출금 자동 보정 없음',
-      note: adjusted ? '봇 수익률은 돈을 넣거나 뺀 영향을 빼고 계산합니다(▲ 표시 날)' : null,
+      note: [adjusted ? '봇 수익률은 돈을 넣거나 뺀 영향을 빼고 계산합니다(▲ 표시 날)' : '',
+        ran && first && ran < first ? `프로그램은 ${ran.slice(5)}부터 돌았지만, 그때는 직접 산 종목과 봇 몫을 나눠 적지 않아 ${first.slice(5)}부터 그립니다` : ''].filter(Boolean).join(' · ') || null,
       ruleNote: '가상계좌 = 봇과 같은 규칙을 1,000만원으로 돌린 계산(12-16 전은 바로 앞 규칙). 금액이 달라 봇과 똑같지는 않습니다',
       other: { label: '계좌 총액', note: '입금과 직접 산 종목까지 모두 합친 금액이라 봇 성적이 아닙니다', currency: 'KRW', label2: '계좌 자산',
         points: (kr.equity || []).map((p) => ({ x: p.date, y: p.value })) } });
@@ -1206,14 +1387,23 @@
       el('span', {}, el('b', { text: mk.state === 'block' ? '국내 새 매수 멈춤' : '국내 새 매수 가능' }), ` · ${mk.text}`, mk.when ? [' · ', el('span', { class: 'muted nowrap', text: mk.when })] : null));
   }
   // 다음 국내 종가 매매 시각. 주말을 건너뛰고, 오늘이 휴장일인지는 PC 프로그램이 달력으로 확인한 값(openToday)을 씁니다.
-  // 다음 날 이후의 공휴일은 알 수 없어 평일로 봅니다.
-  function nextClose(hm, openToday = null) {
+  // 다음 거래일은 PC 가 캘린더로 보내 주면(kr_day) 그 날짜, 없으면 평일로 봅니다.
+  function nextClose(hm, openToday = null, kd = null) {
     const now = kstNow();
+    const nd = kd && kd.next_day > now.date ? new Date(`${kd.next_day}T00:00:00Z`) : null;      // [01-02] PC 가 캘린더로 안 다음 거래일
     const day = new Date(`${now.date}T00:00:00Z`);
     const wd = day.getUTCDay();
     if (wd >= 1 && wd <= 5 && now.hm < hm && openToday !== false) return `오늘 ${hm}`;
+    if (nd) return `${kd.next_day.slice(5)}(${'일월화수목금토'[nd.getUTCDay()]}) ${hm}`;
     do { day.setUTCDate(day.getUTCDate() + 1); } while (day.getUTCDay() === 0 || day.getUTCDay() === 6);
     return `${day.toISOString().slice(5, 10)}(${'일월화수목금토'[day.getUTCDay()]}) ${hm}`;
+  }
+  // [01-02 사용자 요청] 국내 휴장일이면 홈과 국내 시트에 '국내 휴장 · 다음 개장 …', 늦게 여는 날이면 그 시각. 오늘 보낸 자료일 때만.
+  const krDay = (d) => ((d.generated_at || '').slice(0, 10) === kstNow().date ? (d.status || {}).kr_day || null : null);
+  const krClosed = (d) => !!(krDay(d) || {}).closed;
+  function krDayLine(d) {
+    const text = (krDay(d) || {}).text;
+    return text ? el('div', { class: 'mline kr-day' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text })) : null;
   }
   const stampText = (iso, today) => (String(iso).slice(0, 10) === today ? String(iso).slice(11, 16) : `${String(iso).slice(5, 10)} ${String(iso).slice(11, 16)}`);
   // [10-07 P1] 국내 매매가 꺼져 있으면 홈 맨 위에 가장 크게 보여 줍니다(재시작 뒤 /kr_on 을 잊는 일이 잦음).
@@ -1226,7 +1416,7 @@
     let since = '';
     if (Number.isFinite(off) && Number.isFinite(start) && off - start <= grace) since = `프로그램 재시작(${stampText(st.started_at, today)}) 뒤 아직 켜지 않음`;
     else if (Number.isFinite(off)) since = `${stampText(st.kr_off_since, today)}쯤부터 꺼짐`;
-    const context = [since, `다음 종가 매매 ${nextClose(st.close_time || '15:18', (d.generated_at || '').slice(0, 10) === today ? st.kr_trading_day : null)}`].filter(Boolean).join(' · ');
+    const context = [since, `다음 종가 매매 ${nextClose(st.close_time || '15:18', (d.generated_at || '').slice(0, 10) === today ? st.kr_trading_day : null, (d.generated_at || '').slice(0, 10) === today ? st.kr_day : null)}`].filter(Boolean).join(' · ');
     const us = st.us_trading ? [st.us_auto ? '미국은 켜짐(자동)' : '미국은 켜짐']
       : ['미국도 꺼짐 · ', el('kbd', { text: '/us_on' })];
     return alertBox('warn kroff', '국내 매매 꺼짐',
@@ -1698,7 +1888,7 @@
       pill('국내', st.kr_trading === true ? true : st.kr_trading === false ? false : null, 'kr'),
       pill('미국', st.us_trading === true ? true : st.us_trading === false ? false : null, 'us'),
       kv(isNum(grand) ? '전체 자산' : '총자산', fmtWon(total)),
-      sum ? kv('국내 오늘', `${fmtWon(sum.day)} ${fmtPct(sum.day_rate)}`, cls(sum.day)) : null,
+      sum && !(krClosed(d) && !sum.day) ? kv(krClosed(d) ? '국내 마지막 거래일' : '국내 오늘', `${fmtWon(sum.day)} ${fmtPct(sum.day_rate)}`, cls(sum.day)) : null,
       kr.bot ? kv('봇 손익', `${fmtWon(kr.bot.pl)} ${fmtPct(kr.bot.pl_rate)}`, cls(kr.bot.pl), 'sb-wide') : null,
       el('button', { type: 'button', class: `sb-badge ${items.length ? '' : 'ok'}`, title: items.length ? items.join('\n') : '확인할 것이 없습니다',
         'aria-label': items.length ? `확인할 것 ${items.length}건 · 누르면 홈` : '확인할 것 없음', onClick: go('home'),
@@ -1713,7 +1903,7 @@
     const host = el('div', { class: 'chart' });
     queueMicrotask(() => compareChart(host, rebase(data), {}, false, idx, 190));
     const kpi = (k, v, tone) => el('span', { class: 'kpi' }, el('span', { class: 'k', text: k }), el('b', { class: `num ${tone}`, text: v }));
-    return card(title, `${data[0].date.slice(5)}부터`,
+    return card(title, `${data[0].date.slice(5)}부터 누적`,
       el('div', { class: 'kpis' }, kpi('봇', fmtPct(last.bot - 100, 1), cls(last.bot - 100)), kpi(idx, fmtPct(last.kospi - 100, 1), cls(last.kospi - 100)), kpi('봇이', gapText(last.bot - last.kospi, ''), ''),
         el('button', { type: 'button', class: 'link', text: '자세히', onClick: () => { S.tab = tab; savePref('tab', tab); render(); $('#view').scrollTop = 0; } })), host);
   }
@@ -1825,10 +2015,10 @@
       sum ? el('div', { class: 'hero-sub' },
         el('span', { class: cls(sum.pl), text: `${isNum(grand) ? '토스 국내 ' : ''}평가손익 ${fmtWon(sum.pl)} (${fmtPct(sum.pl_rate)})` }),
         // '오늘' 한 줄이 있으면 오늘 값은 거기에만 둡니다(같은 화면에 서로 다른 '오늘' 이 둘 보이지 않게).
-        today ? null : [' · ', el('span', { class: cls(sum.day), text: `오늘 ${fmtWon(sum.day)} (${fmtPct(sum.day_rate)})` })]) : empty('보유 조회 전입니다'),
+        today || (krClosed(d) && !sum.day) ? null : [' · ', el('span', { class: cls(sum.day), text: `${krClosed(d) ? '마지막 거래일' : '오늘'} ${fmtWon(sum.day)} (${fmtPct(sum.day_rate)})` })]) : empty('보유 조회 전입니다'),
       today,
       isNum(us.value) ? el('div', { class: 'muted', style: 'margin-top:6px' }, `${isNum(grand) ? '토스 미국 평가손익 ' : `미국 ${fmtUsd(us.value)} · 손익 `}`, el('span', { class: cls(us.pnl), text: fmtUsd(us.pnl) })) : null,
-      el('div', { style: 'margin-top:10px' }, statusPills(d)),
+      el('div', { style: 'margin-top:10px' }, statusPills(d)), krDayLine(d),
       (d.rules || {}).kr_h1 ? krMarketLine(d.kr_h1, (d.rank_now || {}).kr) : null,
       d.status && d.status.us_status ? el('div', { class: 'muted', style: 'font-size:13px;margin:4px 0 6px', text: `미국 자동매매: ${usStatus(d.status.us_status)}` }) : null);
     out.push(hero);
@@ -2155,7 +2345,7 @@
       el('details', { class: 'rule-more', 'data-fold': `rules-${market}` },
         el('summary', { text: '사고파는 규칙 보기' }),
         el('dl', { class: 'rulebox' }, rules.flatMap(([k, v]) => [el('dt', { text: k }), v instanceof Node ? el('dd', {}, v) : el('dd', { text: v })]))),
-      market === 'KR' ? krMarketLine(plan, (d.rank_now || {}).kr) : null,
+      market === 'KR' ? krDayLine(d) : null, market === 'KR' ? krMarketLine(plan, (d.rank_now || {}).kr) : null,
       el('h3', { class: 'minor', text: `들고 갈 종목 ${(plan.top || []).length} (살 수 있는 종목 중 순위 순)` }),
       (plan.top || []).length ? list(plan.top) : empty('조건에 맞는 종목이 없습니다'),
       el('h3', { class: 'minor', text: `팔 종목 ${sell.length} · 살 종목 ${buy.length}${left.length ? ` · 다시 살 종목 ${left.length}` : ''}${blocked.length ? ` · 코스피 약세로 보류 ${blocked.length}` : ''}${doneText}` }),
@@ -2216,13 +2406,12 @@
     if (comparePoints((us.vs_index || []).map((p) => ({ ...p, kospi: p.index }))).length >= 2) {
       // [11-03 웹 고도화 14] 봇 체결만으로 계산한 수익률 vs S&P500(입금·직접 매매가 섞이지 않음) · 평가금액 추이는 두 번째 단추
       charts.push(compareCard({ title: '봇과 S&P500 비교', points: us.vs_index.map((p) => ({ ...p, kospi: p.index })), idx: 'S&P500', mode: 'usAssetMode',
+        since: us.vs_index[1] ? `첫 매수(${us.vs_index[1].date})` : null,
         sub: '넣고 뺀 돈은 빼고 계산 · 뉴욕 날짜',
         note: '봇이 산 종목과 단기 국채 ETF(SGOV)의 수익률입니다. 직접 산 종목과 남은 달러는 넣지 않습니다',
         other: { label: '평가금액', note: '가진 주식의 금액입니다. 돈을 더 넣어 사도 늘어나므로 봇 성적이 아닙니다', currency: 'USD', label2: '미국 평가금액', points: valuePoints } }));
     } else {
-      const chartHost = el('div', { class: 'chart' });
-      charts.push(card('미국 계좌 금액 흐름', '달러 · 뉴욕 날짜', chartHost));
-      queueMicrotask(() => lineChart(chartHost, valuePoints, { currency: 'USD', label: '미국 평가금액' }));
+      charts.push(card('미국 계좌 금액 흐름', '달러 · 뉴욕 날짜', ...zoomLine('us-value', valuePoints, { currency: 'USD', label: '미국 평가금액' })));
     }
     const pick = pickRow('US');
     const holds = us.holdings || [];
@@ -2273,7 +2462,7 @@
   //   미국은 시장 지표의 달러/원으로 원화로 바꿔 크기를 맞춥니다. 시세가 없는 종목은 0원으로 그리지 않고 따로 적습니다.
   //   색은 고정 기준: 오늘 ±3%, 수익률 ±20%에서 가장 진합니다. 한국식(빨강 상승 · 파랑 하락), 0 근처는 회색.
   const MAP_SCALE = { day: 3, pl: 20 };
-  const MAP_COLOR = { day: '오늘 등락률', pl: '수익률' };
+  const MAP_COLOR = { day: '하루 등락률', pl: '수익률' };
   function usdKrw(d) {
     const row = (((d.brief || {}).items) || []).find((r) => r.label === '달러/원');
     return row && isNum(row.price) && row.price > 0 ? row.price : null;
@@ -2406,7 +2595,7 @@
     const controls = el('div', { class: 'controls tm-controls' },
       mine.length && mine.length < every.length ? seg('대상', 'mapOwner', [['bot', '봇 종목'], ['all', '직접 산 것까지']]) : null,
       seg('범위', 'mapScope', [['all', '전체'], ['KR', '국내'], ['US', '미국']]),
-      seg('색', 'mapColor', [['day', '오늘 등락률'], ['pl', '수익률']]),
+      seg('색', 'mapColor', [['day', '하루 등락률'], ['pl', '수익률']]),
       seg('묶음', 'mapGroup', [['sector', '업종'], ['account', '계좌']]));
     let items = all.filter((it) => (scope === 'all' ? isNum(it.krw) : it.market === scope))
       .map((it) => ({ ...it, size: scope === 'US' ? it.money : it.krw }))
@@ -2580,15 +2769,12 @@
       heatGrid(dayHost, dcells, { cols: 12, rows: 5, rowLabels: ['월', '화', '수', '목', '금'], colLabels, currency: cur, cellH: 26 });
     });
 
-    const cumHost = el('div', { class: 'chart' });
     const ddHost = el('div', { class: 'chart' });
+    const cumView = zoomLine(`perf-${S.perfMarket}-${nowOnly ? 'now' : 'all'}`, (curve.points || []).map(([x, y]) => ({ x, y })), { currency: cur, zero: true, label: '더한 손익' },
+      (from, to) => lineChart(ddHost, (curve.underwater || []).filter(([x]) => String(x) >= from && String(x) <= to).map(([x, y]) => ({ x, y })), { currency: cur, zero: true, kind: 'dd', label: '가장 좋았을 때보다' }));
     out.push(el('div', { class: 'grid two' },
-      card('손익을 계속 더한 값', '판 종목 기준', cumHost),
+      card('손익을 계속 더한 값', '판 종목 기준', ...cumView),
       card('가장 좋았을 때보다 줄어든 금액', '0원이면 가장 좋은 상태', ddHost)));
-    queueMicrotask(() => {
-      lineChart(cumHost, (curve.points || []).map(([x, y]) => ({ x, y })), { currency: cur, zero: true, label: '더한 손익' });
-      lineChart(ddHost, (curve.underwater || []).map(([x, y]) => ({ x, y })), { currency: cur, zero: true, kind: 'dd', label: '가장 좋았을 때보다' });
-    });
 
     // 지금 규칙만 볼 때 체결 목록은 전체 목록에서 같은 기준(사유 앞글자)으로 거릅니다(자료 크기 때문에 따로 안 보냄).
     const trades = (nowOnly ? ((all[S.perfMarket] || {}).trades || []).filter((t) => nowTags.some((p) => String(t.tag || '').startsWith(p)))
@@ -2737,11 +2923,10 @@
         paperLabel(accts.slice().sort((a, b) => a.pl_rate - b.pl_rate)[0])),
       tile('시작일', p.started || '—', accts[0].day ? `최근 ${accts[0].day}` : '')));
 
-    const host = el('div', { class: 'chart' });
-    out.push(card(`${paperName(pick)} · 금액 흐름`, `${seedText(pick)}으로 시작`, host));
+    out.push(card(`${paperName(pick)} · 금액 흐름`, `${seedText(pick)}으로 시작`,
     // [10-07 P1] 자료는 [날짜, 자산] 쌍이고 lineChart 는 {x, y} 를 받습니다(예전엔 쌍을 그대로 넘겨 늘 '자료 부족').
-    queueMicrotask(() => lineChart(host, (pick.equity || []).filter((pt) => Array.isArray(pt)).map(([date, v]) => ({ x: date, y: v })),
-      { currency: pick.currency, height: 180, label: paperName(pick) }));
+      ...zoomLine(`paper-${pick.key || paperName(pick)}`, (pick.equity || []).filter((pt) => Array.isArray(pt)).map(([date, v]) => ({ x: date, y: v })),
+        { currency: pick.currency, height: 180, label: paperName(pick) })));
 
     // [10-28] 종목마다 모멘텀·눌림목 칩을 늘 붙입니다(예전엔 섞여 있을 때만).
     const stratChip = (r) => chip(String(r.strategy || (r.source === 'watch' ? '눌림목' : '모멘텀')).replace('모멘텀', '순위'), r.source === 'watch' || /눌림목/.test(r.strategy || '') ? 'watch' : 'core');
@@ -2996,6 +3181,7 @@
     document.querySelectorAll('.sheet-tabs button').forEach((b) => b.addEventListener('click', () => {
       S.tab = b.dataset.tab; savePref('tab', S.tab); render(); $('#view').scrollTop = 0;
     }));
+    document.addEventListener('scroll', () => { S.scrolledAt = Date.now(); }, { capture: true, passive: true });      // 페이지를 굴리는 중엔 그래프를 확대하지 않음
     let resizeTimer, lastW = window.innerWidth;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);

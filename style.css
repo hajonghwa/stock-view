@@ -1062,3 +1062,28 @@ table.dense td { border-bottom-color: var(--grid); }
 /* [12-28] 주도주: 등급마다 머리말 하나 */
 .item.one { display: block; }
 .lead-head { display: flex; align-items: center; gap: 6px; }
+
+/* [01-02] 가동일부터 누적 그래프: 확대·축소 단추 · 아래 기간 막대 · 국내 휴장 줄 */
+.zoom-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 0 8px; }
+.zoom-bar .asset-controls { flex-wrap: nowrap; }
+.zoom-hint { font-size: 11px; }
+.chips.asset-controls button.zoom-step { min-width: 34px; font-size: 14px; font-weight: 700; line-height: 1; }
+.zoom-host { user-select: none; -webkit-user-select: none; }
+.zoom-host svg { touch-action: pan-y; }
+.zoom-host.zoomed .hit { cursor: grab; }
+.zoom-host.dragging, .zoom-host.dragging .hit { cursor: grabbing; }
+.zoom-nav { position: relative; margin: 2px 0 6px; height: 40px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.zoom-nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.zoom-nav svg { display: block; width: 100%; height: 40px; }
+.zoom-nav path { fill: none; stroke-width: 1.2; stroke-linejoin: round; }
+.zoom-nav .series { stroke: var(--c-main); } .zoom-nav .index-series { stroke: var(--c-index); }
+.zoom-nav .zn-off { fill: var(--surface); opacity: .68; }
+.zoom-nav .zn-win { fill: var(--c-main); fill-opacity: .07; stroke: var(--axis); stroke-width: 1; cursor: grab; }
+.zoom-nav .zn-grip { fill: var(--muted); cursor: ew-resize; } .zoom-nav .zn-line { stroke: var(--surface); stroke-width: 1.2; pointer-events: none; }
+.chart .day-dot { fill: var(--c-main); stroke: var(--surface); stroke-width: 1; pointer-events: none; } .chart .day-dot.index { fill: var(--c-index); }
+.zoom-part { margin: 0 0 6px; padding: 0 8px; font-size: 13px; }
+.mline.kr-day { font-weight: 600; }
+@media (max-width: 560px) {
+  .zoom-nav, .zoom-nav svg { height: 40px; }
+  .chips.asset-controls button.zoom-step { min-width: 42px; }
+}
